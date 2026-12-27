@@ -358,7 +358,7 @@ impl<'module> ReferenceExecutor<'module> {
             BinaryOp::BitOr => left | right,
             BinaryOp::BitXor => left ^ right,
             BinaryOp::ShiftLeft | BinaryOp::ShiftRight => {
-                return Err("reference shift is outside the JAD-613 matrix".to_owned());
+                return Err("reference shift is outside the differential test matrix".to_owned());
             }
         };
         Ok(ReferenceValue::Integer(normalize_integer(raw, bits)))

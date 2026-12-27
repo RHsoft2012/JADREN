@@ -300,7 +300,7 @@ pub enum TypeKind {
     },
     /// Generic parameter before monomorphization.
     GenericParameter(GenericParameterId),
-    /// Local variable awaiting JAD-405 unification.
+    /// Local variable awaiting unification.
     InferenceVariable(TypeVariableId),
     /// First-class semantic function signature.
     Function {

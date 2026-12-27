@@ -12,7 +12,7 @@ pub enum WindowsSubsystem {
     Windows,
 }
 
-/// Deterministic lld-link inputs for JAD-609.
+/// Deterministic lld-link inputs.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WindowsLinkOptions {
     pub entry_symbol: String,
@@ -213,6 +213,78 @@ fn validate_objects(objects: &[PathBuf]) -> Result<(), LinkError> {
     Ok(())
 }
 
+/// Locate the tools on the machine running Jadren. An explicit prefix is
+/// authoritative, even if incomplete. Never mix tools from different installs.
+#[cfg(windows)]
+pub fn verify_windows_llvm_toolchain() -> Result<PathBuf, String> {
+    use crate::LLVM_VERSION;
+
+    let guidance = format!(
+        "Install LLVM-{LLVM_VERSION}-win64.exe from https://github.com/llvm/llvm-project/releases/tag/llvmorg-{LLVM_VERSION}. Set $env:JADREN_LLVM_PREFIX to the installation directory containing bin. From the extracted ZIP root, run .\\bin\\jadren.exe doctor. The check command works without these tools."
+    );
+    let prefix = ["JADREN_LLVM_PREFIX", "LLVM_SYS_221_PREFIX"]
+        .into_iter()
+        .find_map(|key| env::var_os(key).filter(|path| !path.is_empty()))
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("ProgramFiles")
+                .filter(|path| !path.is_empty())
+                .map(|path| PathBuf::from(path).join("LLVM"))
+        })
+        .ok_or_else(|| {
+            format!("LLVM {LLVM_VERSION} installation directory is unknown. {guidance}")
+        })?;
+    let bin = prefix.join("bin");
+    // LLVM-C.dll is loaded beside jadren.exe. LLVM-C.lib is only needed to
+    // build the compiler itself, not to compile a user's program.
+    let missing: Vec<_> = ["clang.exe", "lld-link.exe", "llvm-dlltool.exe"]
+        .into_iter()
+        .filter(|name| !bin.join(name).is_file())
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "LLVM {LLVM_VERSION} is incomplete. Missing in `{}`: {}. {guidance}",
+            bin.display(),
+            missing.join(", ")
+        ));
+    }
+    let clang = bin.join("clang.exe");
+    let output = Command::new(&clang)
+        .arg("--version")
+        .output()
+        .map_err(|error| {
+            format!(
+                "failed to execute `{}`: {error}. {guidance}",
+                clang.display()
+            )
+        })?;
+    let version = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success()
+        || version
+            .strip_prefix("clang version ")
+            .and_then(|v| v.split_whitespace().next())
+            != Some(LLVM_VERSION)
+    {
+        return Err(format!(
+            "expected LLVM {LLVM_VERSION} at `{}`, got `{}`. {guidance}",
+            prefix.display(),
+            version.lines().next().unwrap_or("no version output")
+        ));
+    }
+    Ok(prefix)
+}
+
+#[cfg(windows)]
+fn pinned_tool(name: &str) -> Result<PathBuf, LinkError> {
+    let prefix = verify_windows_llvm_toolchain().map_err(LinkError::Launch)?;
+    let tool = prefix.join("bin").join(name);
+    if !tool.is_file() {
+        return Err(LinkError::LinkerMissing(tool.display().to_string()));
+    }
+    Ok(tool)
+}
+
+#[cfg(not(windows))]
 fn pinned_tool(name: &str) -> Result<PathBuf, LinkError> {
     for variable in ["JADREN_LLVM_PREFIX", "LLVM_SYS_221_PREFIX"] {
         if let Some(prefix) = env::var_os(variable) {

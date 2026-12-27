@@ -3,7 +3,7 @@
 // every pointer is checked before use and released through the matching COM
 // vtable operation in this crate.
 
-//! Native DirectX 12 device and compute smoke runtime for JAD-1314.
+//! Native DirectX 12 device and compute smoke runtime.
 //!
 //! The device probe proves the native queue/list/fence lifecycle. The compute
 //! probe additionally compiles a small HLSL fixture with the host's Windows

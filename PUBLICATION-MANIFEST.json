@@ -2,7 +2,7 @@
   "schema": "jadren-public-export-0.1",
   "default_language": "en",
   "source_policy": "explicit-allowlist",
-  "file_count": 1606,
+  "file_count": 1596,
   "files": [
     {
       "path": ".editorconfig",
@@ -31,14 +31,14 @@
     {
       "path": ".gitignore",
       "source": ".gitignore",
-      "bytes": 758,
-      "sha256": "097951730b1940b3b860399f148e32364d49ed4dcbc84734b9e6c9a1d5bd92fb"
+      "bytes": 730,
+      "sha256": "a6024d05c275f3dcf356b0b1e49d8d67a2841c008f789bfe3548e342cce7574b"
     },
     {
       "path": "CONTRIBUTING.md",
       "source": "docs/public/en/CONTRIBUTING.md",
-      "bytes": 1223,
-      "sha256": "b7cf4efe344a8069f406b597db4f95f41e40f3333a69763fd9e0a6a64d9b6788"
+      "bytes": 1190,
+      "sha256": "ea70f0da47d5dd83da7bde08d1f8fb4b0ddc5138b547ba75eed9c7eba09c2c2e"
     },
     {
       "path": "Cargo.lock",
@@ -79,20 +79,20 @@
     {
       "path": "README.md",
       "source": "docs/public/en/GITHUB_README.md",
-      "bytes": 5239,
-      "sha256": "d8096b25836c119a5d9e0730c96c6791a814292e77212ae1654ed6998f1a6ca8"
+      "bytes": 6976,
+      "sha256": "366c1c126fe508d92fe935525a890ad6aa8a62840b83d61eb4455b89ba77cd66"
     },
     {
       "path": "SECURITY.md",
       "source": "docs/public/en/SECURITY.md",
-      "bytes": 1170,
-      "sha256": "3564e50ba757c4ddc60ef11314e06dcf5c12e7e1a49113a97a8a2168f5dc5aa1"
+      "bytes": 1138,
+      "sha256": "15ad100485cb827266c8f2bfedceec8b0b550461abe6494c5c2d9fd55a952719"
     },
     {
       "path": "compatibility/COMPATIBILITY_MANIFEST_0.1.json",
       "source": "compatibility/COMPATIBILITY_MANIFEST_0.1.json",
-      "bytes": 2154,
-      "sha256": "b67a18d7d836af5cbad071a74a47812bea86cf8bcc630010f483a1409ad5f342"
+      "bytes": 2105,
+      "sha256": "ebfc5fc233beb43b5eafe323706e00eec41476171f122a151c5d852412048e02"
     },
     {
       "path": "crates/jadren-bindgen/Cargo.toml",
@@ -103,8 +103,8 @@
     {
       "path": "crates/jadren-bindgen/src/lib.rs",
       "source": "crates/jadren-bindgen/src/lib.rs",
-      "bytes": 60504,
-      "sha256": "8cdd029fa777a87c78e28eb962aa53f853663c027d83fe3f5c2c5c20ce344f1f"
+      "bytes": 60499,
+      "sha256": "c9108068d7fdcd1ce62edc3cdcfd9624630cc96d4a9fa50acb58f6a33a7cb021"
     },
     {
       "path": "crates/jadren-cli/Cargo.toml",
@@ -113,10 +113,70 @@
       "sha256": "d0a3f324e125e093845cd1cc299e527d9eb243ec40276e2e45d23f9528f2c660"
     },
     {
+      "path": "crates/jadren-cli/src/crypto_runtime.c",
+      "source": "crates/jadren-cli/src/crypto_runtime.c",
+      "bytes": 10297,
+      "sha256": "e2477e8ff5c35e5afb9ca1ae7c1f67fefa668f046c9926b9aa6dd8838756e164"
+    },
+    {
+      "path": "crates/jadren-cli/src/crypto_runtime.rs",
+      "source": "crates/jadren-cli/src/crypto_runtime.rs",
+      "bytes": 5754,
+      "sha256": "fbcffcae139f5582b33e96fcc54aced4e64b3dc3e835ecfab065457424ccfb3e"
+    },
+    {
+      "path": "crates/jadren-cli/src/filesystem_runtime.c",
+      "source": "crates/jadren-cli/src/filesystem_runtime.c",
+      "bytes": 66646,
+      "sha256": "73dfdb210bae615357e3202d12d8c3ed0b99182378ea6164dd5fffd09f3a1cbd"
+    },
+    {
+      "path": "crates/jadren-cli/src/filesystem_runtime.rs",
+      "source": "crates/jadren-cli/src/filesystem_runtime.rs",
+      "bytes": 11824,
+      "sha256": "4489ba37be9c9bb0439e2d93ed9399a388773a56eca8d5a87e31bfe6681f4abf"
+    },
+    {
       "path": "crates/jadren-cli/src/main.rs",
       "source": "crates/jadren-cli/src/main.rs",
-      "bytes": 2437894,
-      "sha256": "93970662324366d5fcf2ba1dbc81e85b87a63ab18e5e77cb6280390944a3ebfb"
+      "bytes": 2445220,
+      "sha256": "8aef95a20c4afce16803207210b6706bdc74e674551bf8ad79bd6dda97f1cbdc"
+    },
+    {
+      "path": "crates/jadren-cli/src/password_runtime.c",
+      "source": "crates/jadren-cli/src/password_runtime.c",
+      "bytes": 14106,
+      "sha256": "d603b806a1e5db8639fec7a97e7df0198416e2928eadb7e7ce38edc8ea186c2e"
+    },
+    {
+      "path": "crates/jadren-cli/src/password_runtime.rs",
+      "source": "crates/jadren-cli/src/password_runtime.rs",
+      "bytes": 6149,
+      "sha256": "2c80d9e35142edff0d4e8801cde66c3ce906022a5bb368938f99fcbb541a5e4d"
+    },
+    {
+      "path": "crates/jadren-cli/src/postgres_runtime.c",
+      "source": "crates/jadren-cli/src/postgres_runtime.c",
+      "bytes": 45616,
+      "sha256": "1099a6e947f47ea5cd38311d7ca1d080a8ad84d01270de97f53c1390295d65ff"
+    },
+    {
+      "path": "crates/jadren-cli/src/postgres_runtime.rs",
+      "source": "crates/jadren-cli/src/postgres_runtime.rs",
+      "bytes": 6401,
+      "sha256": "ba503dc24fdd4a7cc85326d00fd92c0387a92ef0f2f29554102b0893f19b9b85"
+    },
+    {
+      "path": "crates/jadren-cli/src/scrypt_runtime.c",
+      "source": "crates/jadren-cli/src/scrypt_runtime.c",
+      "bytes": 12350,
+      "sha256": "29f0d403b28771c95b2be7bb320960d09f09f46e35cafda85fd0d0d407c39d2d"
+    },
+    {
+      "path": "crates/jadren-cli/src/scrypt_runtime.rs",
+      "source": "crates/jadren-cli/src/scrypt_runtime.rs",
+      "bytes": 4838,
+      "sha256": "6be72e2dd80a09a6bbde8042ffb46420d35d5250c86a7d104384f8dc290e11da"
     },
     {
       "path": "crates/jadren-cli/src/win32_desktop_runtime.c",
@@ -139,8 +199,8 @@
     {
       "path": "crates/jadren-cli/tests/cli.rs",
       "source": "crates/jadren-cli/tests/cli.rs",
-      "bytes": 85066,
-      "sha256": "b8cfb1e1cbaeb8b39878fdf721db4028b119b03456ff774d8a9ab4febe96ba87"
+      "bytes": 88983,
+      "sha256": "c2e395071dc485337f9d17c074966e50c87436ec32a230db8ee521aef9275184"
     },
     {
       "path": "crates/jadren-codegen-llvm/Cargo.toml",
@@ -151,8 +211,8 @@
     {
       "path": "crates/jadren-codegen-llvm/build.rs",
       "source": "crates/jadren-codegen-llvm/build.rs",
-      "bytes": 10168,
-      "sha256": "e1d3ebb8495f5b5ba18572bcaa3e3ab7c12f4d63cc2790d993b874ec6d6753ce"
+      "bytes": 10021,
+      "sha256": "89af69ede4b6b9a1a6e0073a860a6264f0793d24b5d9e709e357c619f9944b7f"
     },
     {
       "path": "crates/jadren-codegen-llvm/src/debug.rs",
@@ -163,32 +223,32 @@
     {
       "path": "crates/jadren-codegen-llvm/src/differential.rs",
       "source": "crates/jadren-codegen-llvm/src/differential.rs",
-      "bytes": 37286,
-      "sha256": "e547a2a6ad3001af452b307060652df794628464016512fd6d4fa0d3c27d8451"
+      "bytes": 36272,
+      "sha256": "04a63e0a24c69c1d916f42eeff3f79b73d7410b0b8f74daaa15ae381f120b665"
     },
     {
       "path": "crates/jadren-codegen-llvm/src/lib.rs",
       "source": "crates/jadren-codegen-llvm/src/lib.rs",
-      "bytes": 1910,
-      "sha256": "39410db7b50592966a42befd887e266867d2caed9f42bf51bf61f9497d968e98"
+      "bytes": 1931,
+      "sha256": "2a0f50e0b4009465d3ffb2b309717a2dfe28cb400a75393e98775ebd9ec0a88a"
     },
     {
       "path": "crates/jadren-codegen-llvm/src/link.rs",
       "source": "crates/jadren-codegen-llvm/src/link.rs",
-      "bytes": 18408,
-      "sha256": "b92721d3bb0ef763ed1bca7c2400fc64fc02bd7bffb47f60bed97a7dc90e3924"
+      "bytes": 21176,
+      "sha256": "3607ce3c91f30e8b40cba858984185c944ce5adfd67ad5df4bd44e8376d96d46"
     },
     {
       "path": "crates/jadren-codegen-llvm/src/module.rs",
       "source": "crates/jadren-codegen-llvm/src/module.rs",
-      "bytes": 239098,
-      "sha256": "b5ffb267c7df1b8a44ad15c21fbe464f0388ba5dc6e0d2654be877353dad608b"
+      "bytes": 245935,
+      "sha256": "4ef93bb9143600c466a83a17b8064db8d9d19dc87829cc5ce63621171a3ecb95"
     },
     {
       "path": "crates/jadren-codegen-llvm/src/object.rs",
       "source": "crates/jadren-codegen-llvm/src/object.rs",
-      "bytes": 38215,
-      "sha256": "e20cac7b528181a14f86bd9afe1bd69dee715589c443a9fddc5645da562fb20b"
+      "bytes": 38393,
+      "sha256": "8d78ac3a71c7bcafd150e904b9fdcbaac1d37f7f7bb919f4d3bcaa91e0a6b23c"
     },
     {
       "path": "crates/jadren-codegen-llvm/src/target_wrappers.c",
@@ -199,8 +259,8 @@
     {
       "path": "crates/jadren-codegen-llvm/src/types.rs",
       "source": "crates/jadren-codegen-llvm/src/types.rs",
-      "bytes": 40869,
-      "sha256": "bfdb12165cd8f5e8da81afdf54145e6cc61d24cf3eaf2f5fda627da308a778db"
+      "bytes": 39759,
+      "sha256": "029a41ca6b409dfde73302f2cf5cbcd17c4aa2f1e99eb6c2db78367614c790c3"
     },
     {
       "path": "crates/jadren-codegen-msl/Cargo.toml",
@@ -211,8 +271,8 @@
     {
       "path": "crates/jadren-codegen-msl/src/lib.rs",
       "source": "crates/jadren-codegen-msl/src/lib.rs",
-      "bytes": 379795,
-      "sha256": "b995c416a8730631ec3fcfffb7df49106845dc345188c1fb35239ac13ae6b805"
+      "bytes": 370260,
+      "sha256": "71c68f342897baadc232b7aaaf0863f996a33cce2cdd8ec90875e3f4fdfd7aed"
     },
     {
       "path": "crates/jadren-codegen-spirv/Cargo.toml",
@@ -223,8 +283,8 @@
     {
       "path": "crates/jadren-codegen-spirv/src/lib.rs",
       "source": "crates/jadren-codegen-spirv/src/lib.rs",
-      "bytes": 485809,
-      "sha256": "0ba283835fd1b2271a5840d58c5ce4eca6b162cd94edafd62fbceece5539471c"
+      "bytes": 472612,
+      "sha256": "d7b0e422ab5ba7333caf0e2e2349a604775c40526ae412a3a7291510d2af5722"
     },
     {
       "path": "crates/jadren-concurrency/Cargo.toml",
@@ -271,8 +331,8 @@
     {
       "path": "crates/jadren-directx12-runtime/Cargo.toml",
       "source": "crates/jadren-directx12-runtime/Cargo.toml",
-      "bytes": 633,
-      "sha256": "6235f56558df18e5e839cad4d03eb9dd8e484c2bca8e6cd79fe7d3cf586ba059"
+      "bytes": 609,
+      "sha256": "e15fc503eb6a7bfbb0b0586cc5072dd7bbdb2b51dffbde76dd00ddde916d271f"
     },
     {
       "path": "crates/jadren-directx12-runtime/fixtures/add_one.hlsl",
@@ -349,14 +409,14 @@
     {
       "path": "crates/jadren-directx12-runtime/src/bin/jadren-directx12-spirv-toolchain-smoke.rs",
       "source": "crates/jadren-directx12-runtime/src/bin/jadren-directx12-spirv-toolchain-smoke.rs",
-      "bytes": 65672,
-      "sha256": "487559439d795211a59ba8ca7501decb661fd387dc3d74b9fd8080225d13b5c8"
+      "bytes": 63959,
+      "sha256": "c8a46e3089c8e94bd10932ea34454f828b6f5e0598aed254af509ba1ef2cc1e5"
     },
     {
       "path": "crates/jadren-directx12-runtime/src/lib.rs",
       "source": "crates/jadren-directx12-runtime/src/lib.rs",
-      "bytes": 322724,
-      "sha256": "9343f78453d7cbb14633db1c250fa15445897fddeb9eb5212fccd11ac2e775e7"
+      "bytes": 314210,
+      "sha256": "d7f4049771b2530391243221a50851fc17cceec620427f86f3542f79f488f017"
     },
     {
       "path": "crates/jadren-driver/Cargo.toml",
@@ -367,8 +427,8 @@
     {
       "path": "crates/jadren-driver/src/lib.rs",
       "source": "crates/jadren-driver/src/lib.rs",
-      "bytes": 72227,
-      "sha256": "f4300db63bc752cb29c2babc884231092fadc4e7e69cbb2fa292ae404930f76f"
+      "bytes": 73164,
+      "sha256": "6d4fb53324cca6f3b9170fdd9bff72414f6b61c2a2db1f27cb7ac24e6287d68f"
     },
     {
       "path": "crates/jadren-effects/Cargo.toml",
@@ -379,8 +439,8 @@
     {
       "path": "crates/jadren-effects/src/lib.rs",
       "source": "crates/jadren-effects/src/lib.rs",
-      "bytes": 72869,
-      "sha256": "48b89d0eb2d24b48f25640946a76d57870d4449f658d9b441977fac9bf3185d8"
+      "bytes": 102574,
+      "sha256": "01cdc3a6973acb734da2a3014fbd6d00647c86d598ebda3e4f45c9324b6e832e"
     },
     {
       "path": "crates/jadren-format/Cargo.toml",
@@ -403,26 +463,26 @@
     {
       "path": "crates/jadren-gpu-runtime/src/bin/jadren-spirv-cross-fixture.rs",
       "source": "crates/jadren-gpu-runtime/src/bin/jadren-spirv-cross-fixture.rs",
-      "bytes": 3595,
-      "sha256": "5b808daffc0141b95e141331cf95206eaf7062214c41853b4bbd791264061380"
+      "bytes": 3502,
+      "sha256": "21708e4b4205b3916a4e2bc174bf095c94731ea9af5309218a6acc9af77dc2fe"
     },
     {
       "path": "crates/jadren-gpu-runtime/src/lib.rs",
       "source": "crates/jadren-gpu-runtime/src/lib.rs",
-      "bytes": 317394,
-      "sha256": "f7c11eadeee7f25ccb88d1c22a918a27eadd4c7c72de51bae2ac1a04fb43f564"
+      "bytes": 309161,
+      "sha256": "3ce105152e2d8e9952389d46cbd80f10ed38cd3e5dfb0383626025ca539f1f10"
     },
     {
       "path": "crates/jadren-gpu-runtime/src/supported_subset.rs",
       "source": "crates/jadren-gpu-runtime/src/supported_subset.rs",
-      "bytes": 18756,
-      "sha256": "9bcb4ae8b190cedad5e6a7960545e98cb514003a980d8553f11a097e52115d44"
+      "bytes": 18273,
+      "sha256": "6e176aca20835b5cd8bf30687222f195fc316bf6137c1a480a7faa13e9e3887e"
     },
     {
       "path": "crates/jadren-gpu-runtime/tests/source_translation_process.rs",
       "source": "crates/jadren-gpu-runtime/tests/source_translation_process.rs",
-      "bytes": 11218,
-      "sha256": "d00b12d02396a4b9762334cb509bd660fc0d0cb1193125dd518e61f8de17cbaf"
+      "bytes": 10907,
+      "sha256": "b19c3252f6ea1325185813c903b179ea524eddd371e58577043b8e77f2ea5b92"
     },
     {
       "path": "crates/jadren-hir/Cargo.toml",
@@ -445,14 +505,14 @@
     {
       "path": "crates/jadren-installer/src/bin/jadren-release-manifest.rs",
       "source": "crates/jadren-installer/src/bin/jadren-release-manifest.rs",
-      "bytes": 5853,
-      "sha256": "b3a7b5177330c13583d2fd85c46ff73a2377f85cc838050a19c77980c997eeba"
+      "bytes": 5694,
+      "sha256": "d7fd82ea90002b950c52385cf9b9f265f6ac840097d2832f12cf5189486f2fc7"
     },
     {
       "path": "crates/jadren-installer/src/bin/jadren-setup.rs",
       "source": "crates/jadren-installer/src/bin/jadren-setup.rs",
-      "bytes": 7751,
-      "sha256": "dfcc28ff5897ca84976a266f7dcc57fdae5546c4bf6dd24c73f5d28c7cc6d2b3"
+      "bytes": 8015,
+      "sha256": "b54dc96bd9d88a8f553302e6fb5d17a820b6e8207a6d197f092b775b08749d24"
     },
     {
       "path": "crates/jadren-installer/src/bin/jadren-toolchain-smoke.rs",
@@ -487,14 +547,14 @@
     {
       "path": "crates/jadren-jir/src/lower.rs",
       "source": "crates/jadren-jir/src/lower.rs",
-      "bytes": 703982,
-      "sha256": "80f3c9f1db8dfebd58793c9270160559f5ff9e4cb8af098a9083f2199e74b550"
+      "bytes": 762458,
+      "sha256": "1ca45e564314cbab51c908f44b7cfdee54a7e3006b68353ed986683710e105b5"
     },
     {
       "path": "crates/jadren-jir/src/optimize.rs",
       "source": "crates/jadren-jir/src/optimize.rs",
-      "bytes": 147116,
-      "sha256": "9d849a78b176883544f20cc8ebf86adcd0004cc0db818ae4a59a9ebee1323b55"
+      "bytes": 166391,
+      "sha256": "d6cfc282711e128f2744b044ac0808387d778e68ec101753d9eeb9771f5ec007"
     },
     {
       "path": "crates/jadren-jir/src/verifier.rs",
@@ -511,8 +571,8 @@
     {
       "path": "crates/jadren-lexer/src/lib.rs",
       "source": "crates/jadren-lexer/src/lib.rs",
-      "bytes": 28455,
-      "sha256": "29109baf1a2f09f4a2cd19327318525e8ddb85731b2fe6d46464230a9eaf8dbf"
+      "bytes": 27499,
+      "sha256": "3d8ae12a9cf88bafc8716ca6c4080dc4c907a2ab5b180c51610add31851d6848"
     },
     {
       "path": "crates/jadren-lsp/Cargo.toml",
@@ -523,14 +583,14 @@
     {
       "path": "crates/jadren-lsp/src/lib.rs",
       "source": "crates/jadren-lsp/src/lib.rs",
-      "bytes": 171098,
-      "sha256": "b2be7437494e0feec866857b060095ac6951a7d35b477630d28b262d4993df74"
+      "bytes": 166544,
+      "sha256": "dc5c58ff9af8bd30b7365ddbae6bb674a673cf6012a47e07a8e6b0a69b4425e7"
     },
     {
       "path": "crates/jadren-metal-runtime/Cargo.toml",
       "source": "crates/jadren-metal-runtime/Cargo.toml",
-      "bytes": 657,
-      "sha256": "f7d63eaeb78820f907fa377da58f369612b55993ada1a7dd7b79a8780306b646"
+      "bytes": 633,
+      "sha256": "a335678c876378db50b9d95d4ebf63b8c1a05c37d6ad11c9e848644c8b30d7de"
     },
     {
       "path": "crates/jadren-metal-runtime/src/bin/jadren-metal-device-smoke.rs",
@@ -565,20 +625,20 @@
     {
       "path": "crates/jadren-metal-runtime/src/bin/jadren-metal-mixed-srv-uav-smoke.rs",
       "source": "crates/jadren-metal-runtime/src/bin/jadren-metal-mixed-srv-uav-smoke.rs",
-      "bytes": 874,
-      "sha256": "f2bcb3de8d697b507444cfa5bf4b24fbcef9c90ba5a494976937807c21266008"
+      "bytes": 850,
+      "sha256": "7cf9c1bc9989cd8154e3883dc500cef6573c4e89b194b3d2c188f8f494949962"
     },
     {
       "path": "crates/jadren-metal-runtime/src/bin/jadren-metal-source-plan-family-smoke.rs",
       "source": "crates/jadren-metal-runtime/src/bin/jadren-metal-source-plan-family-smoke.rs",
-      "bytes": 31248,
-      "sha256": "5fa669383b86b129f6cd4f523dcefa31db1f830a85091c959044a00f8aae6c73"
+      "bytes": 30375,
+      "sha256": "91f70082d43bc12173a7fbaa3968c48b43e4e4dc3089374cb4947338cd33a728"
     },
     {
       "path": "crates/jadren-metal-runtime/src/lib.rs",
       "source": "crates/jadren-metal-runtime/src/lib.rs",
-      "bytes": 96727,
-      "sha256": "03f2f98da8a3f24520e106412a1a35ba24e4e81f6cf6e90187d65eca11df479c"
+      "bytes": 94154,
+      "sha256": "9cf03b7f2581f6cb7ac03d82115c55af17ad3a9f2710052ed6b9aa155c9114df"
     },
     {
       "path": "crates/jadren-migration/Cargo.toml",
@@ -601,8 +661,8 @@
     {
       "path": "crates/jadren-mir/src/lib.rs",
       "source": "crates/jadren-mir/src/lib.rs",
-      "bytes": 228107,
-      "sha256": "830821acd707cf21b2840167f15ec29948361a3a646f0169fe41b0706c0fc0a0"
+      "bytes": 253639,
+      "sha256": "790734e270e48524a8158c0b3d4d0ca6e7ef965cf58bb2e6a51b5c4f2f6b5a8d"
     },
     {
       "path": "crates/jadren-package/Cargo.toml",
@@ -625,8 +685,8 @@
     {
       "path": "crates/jadren-parser/src/lib.rs",
       "source": "crates/jadren-parser/src/lib.rs",
-      "bytes": 82779,
-      "sha256": "7bc41f585eda21f3afd13e1614c0bcf519a7a1702653f416d8c2637303e7a060"
+      "bytes": 81356,
+      "sha256": "531bf7ba94216f0190b1d428562e6f676ad676e04ae4c259e5739431f59b74ce"
     },
     {
       "path": "crates/jadren-parser/src/lower.rs",
@@ -643,8 +703,8 @@
     {
       "path": "crates/jadren-parser/tests/snapshots.rs",
       "source": "crates/jadren-parser/tests/snapshots.rs",
-      "bytes": 2758,
-      "sha256": "06371fd426de115156fa775278a98bb1601cd2acd1c7273f0e917a61050acf3f"
+      "bytes": 2681,
+      "sha256": "efbac48cb2f6e2e0f92307756e2012655785918907304eb754be84ad361104ae"
     },
     {
       "path": "crates/jadren-parser/tests/snapshots/parser-tour.syntax.snap",
@@ -679,8 +739,8 @@
     {
       "path": "crates/jadren-resolve/src/lib.rs",
       "source": "crates/jadren-resolve/src/lib.rs",
-      "bytes": 121917,
-      "sha256": "d84f3035f68cbbb9628c742aae27fb798bcd68b55c7b56735c6e378ab85b4ed4"
+      "bytes": 133663,
+      "sha256": "ef0affd96cc8e049dd2cfca35e09e565f0b38a295346f0f2f8483147f3d9242c"
     },
     {
       "path": "crates/jadren-runtime/Cargo.toml",
@@ -691,8 +751,8 @@
     {
       "path": "crates/jadren-runtime/src/lib.rs",
       "source": "crates/jadren-runtime/src/lib.rs",
-      "bytes": 358746,
-      "sha256": "b11732c374bf73ff02b80a1e041650429613caea785605d4c88dd8cb8ff72e55"
+      "bytes": 359811,
+      "sha256": "bb1e5809dce8bce9e953dad4e5676cd03502397a61d4593048004c04531e2097"
     },
     {
       "path": "crates/jadren-selfhost-api/Cargo.toml",
@@ -733,14 +793,14 @@
     {
       "path": "crates/jadren-selfhost-oracle/src/lib.rs",
       "source": "crates/jadren-selfhost-oracle/src/lib.rs",
-      "bytes": 225384,
-      "sha256": "fabaa4ad4a2adc376a5942a0dd6234318cfaecf34b7d5b509e2c924120354fa0"
+      "bytes": 219572,
+      "sha256": "6f96bdfce616cbbfd5bfd137cebcba91e93e3b47977d7ddd497586f8a5667a80"
     },
     {
       "path": "crates/jadren-selfhost-oracle/src/main.rs",
       "source": "crates/jadren-selfhost-oracle/src/main.rs",
-      "bytes": 2479,
-      "sha256": "f62aee83d62ce2f0da68f3d2290dd4009bba733c17f225209c7f09f1bf34c77e"
+      "bytes": 2420,
+      "sha256": "8c7800573cfad50b394e7644d448556d94591cba1da4c68c9df02b7141f09cdc"
     },
     {
       "path": "crates/jadren-selfhost-stage2/Cargo.toml",
@@ -793,8 +853,8 @@
     {
       "path": "crates/jadren-typeck/src/lib.rs",
       "source": "crates/jadren-typeck/src/lib.rs",
-      "bytes": 805953,
-      "sha256": "6589302fefd26dd08840555cac7ee6ae070ea87d97e54339edef9248d73f16c3"
+      "bytes": 842470,
+      "sha256": "7a7faed7acc4e32bfb93ff4e87890b50a8bc67e7a8bb30829ad735fd53dec096"
     },
     {
       "path": "crates/jadren-types/Cargo.toml",
@@ -805,8 +865,8 @@
     {
       "path": "crates/jadren-types/src/lib.rs",
       "source": "crates/jadren-types/src/lib.rs",
-      "bytes": 55010,
-      "sha256": "69483edf8ea1e592b8cbc7551a2b2e3874518d40187529760d7556cb09c5b999"
+      "bytes": 55002,
+      "sha256": "9bcddbb0e5415d7e8a2a300cf8619d3049a4625b85e9a9b968bb6cad30016ff4"
     },
     {
       "path": "crates/jadren-ui/Cargo.toml",
@@ -955,8 +1015,8 @@
     {
       "path": "crates/jadren-vulkan-runtime/src/lib.rs",
       "source": "crates/jadren-vulkan-runtime/src/lib.rs",
-      "bytes": 472783,
-      "sha256": "6be8e077330488519649bcd57afb4421afc01b990481d523e3b7dc0c2d4bec44"
+      "bytes": 472770,
+      "sha256": "045640bd23adbf9505900acab519f2819df6acea177ddd33cfa310613ed65709"
     },
     {
       "path": "docs/ANIMATION_SYSTEM.md",
@@ -973,8 +1033,8 @@
     {
       "path": "docs/COMPILER_AND_PLATFORMS.md",
       "source": "docs/public/en/COMPILER_AND_PLATFORMS.md",
-      "bytes": 4954,
-      "sha256": "fb3bd6d35c64cf46839f90cc25f5c68448e053094c4a693079eca30e2283b218"
+      "bytes": 4994,
+      "sha256": "c82148c5aa92caff2e838afd680ced14ee49511aaf0548296bd6f403f4f78434"
     },
     {
       "path": "docs/CORE_MATH_0.1.md",
@@ -985,14 +1045,14 @@
     {
       "path": "docs/GETTING_STARTED.md",
       "source": "docs/public/en/GETTING_STARTED.md",
-      "bytes": 61536,
-      "sha256": "499a514c5e51b1d760d550d56947af62595e12a6307c643cf487206c7896a86b"
+      "bytes": 64089,
+      "sha256": "8ad003285cb98579abc37cfc286649968904f21f4b13fb1818410ad28d3f9e9b"
     },
     {
       "path": "docs/LANGUAGE_OVERVIEW.md",
       "source": "docs/public/en/LANGUAGE_OVERVIEW.md",
-      "bytes": 2439,
-      "sha256": "ecfa807ed964982a774abc8bd40f76c0a3181d5a02a75b833912334a995b1adb"
+      "bytes": 2380,
+      "sha256": "71a27ff47dc6472d9821bf7071fd3b0d2bb7e9a5ec3422b7c551fce6c6d46c7e"
     },
     {
       "path": "docs/LEARNING_PATH.md",
@@ -1003,8 +1063,8 @@
     {
       "path": "docs/ROADMAP.md",
       "source": "docs/public/en/ROADMAP.md",
-      "bytes": 1467,
-      "sha256": "38341443f8261cfe5015efde52c89e3bc68b2ca300f09221b25e7ae59d71e4f2"
+      "bytes": 1432,
+      "sha256": "7a1d1ed5247a745dae4541f707cdf714af0e2ea0629d2339c2975b9217eb4e29"
     },
     {
       "path": "docs/STDLIB_AND_MODULES_0.1.md",
@@ -1015,8 +1075,8 @@
     {
       "path": "docs/UNITY_INTEGRATION.md",
       "source": "docs/public/en/UNITY_INTEGRATION.md",
-      "bytes": 10018,
-      "sha256": "c59fd8b989cd6feba6c4bd7106feb3cc0df6be9e7692fc01aa385e0c15ac4519"
+      "bytes": 9951,
+      "sha256": "5471ae0576cf517a17939a9a273d6265a0557ec0f36b359a040c7e93cfce5ba0"
     },
     {
       "path": "docs/UNITY_PROJECT_GUIDE.md",
@@ -1027,14 +1087,14 @@
     {
       "path": "docs/VERSIONING.md",
       "source": "docs/public/en/VERSIONING.md",
-      "bytes": 1504,
-      "sha256": "17e7405dc1d694530d6e2bc4afa18fc63dd62bd439ebbb6edebea66c5126ca52"
+      "bytes": 1841,
+      "sha256": "89f898e4baad2dc721fa15424bce0eb4612bd3014cafc50266067d5186d67960"
     },
     {
       "path": "docs/VSCODE_EXTENSION.md",
       "source": "docs/public/en/VSCODE_EXTENSION.md",
-      "bytes": 3793,
-      "sha256": "d8342296349f81444744376899cfa85fbd01b58cef9d3cb8f1051570ad399c2e"
+      "bytes": 3770,
+      "sha256": "b1502905de02ce52967f76412fe3613948292b0fac158c671d9c941e5ddd6348"
     },
     {
       "path": "editors/jadren-vscode/.npmignore",
@@ -1051,8 +1111,8 @@
     {
       "path": "editors/jadren-vscode/README.md",
       "source": "docs/public/en/VSCODE_EXTENSION.md",
-      "bytes": 3793,
-      "sha256": "d8342296349f81444744376899cfa85fbd01b58cef9d3cb8f1051570ad399c2e"
+      "bytes": 3770,
+      "sha256": "b1502905de02ce52967f76412fe3613948292b0fac158c671d9c941e5ddd6348"
     },
     {
       "path": "editors/jadren-vscode/icons/JADREN.png",
@@ -1069,8 +1129,8 @@
     {
       "path": "editors/jadren-vscode/icons/jadren-file-icon-theme.json",
       "source": "editors/jadren-vscode/icons/jadren-file-icon-theme.json",
-      "bytes": 158,
-      "sha256": "030e28b663dea8db8cc9c37fba2bf2334b17d41c81436e0ad7eda7a2da7590fe"
+      "bytes": 148,
+      "sha256": "3d3893d75853a227a41fd07331fb4c840653abd827222205eec82b19da65bd91"
     },
     {
       "path": "editors/jadren-vscode/language-configuration.json",
@@ -1081,14 +1141,14 @@
     {
       "path": "editors/jadren-vscode/package-lock.json",
       "source": "editors/jadren-vscode/package-lock.json",
-      "bytes": 3599,
-      "sha256": "193c4c2a1e390b85c336d7dd1910d5cefb986bb14b26d37bb6b04995e7ddbe6e"
+      "bytes": 3502,
+      "sha256": "3e984b62d85e1787ee779d332bcdf543b9ceaafae531caf43249bcb8361289c8"
     },
     {
       "path": "editors/jadren-vscode/package.json",
       "source": "editors/jadren-vscode/package.json",
-      "bytes": 10210,
-      "sha256": "79a16bfb5910390fd8e4bcd5afac493097896aacfade852d4813fa1a2996f51d"
+      "bytes": 10178,
+      "sha256": "48d47aa9d7eea5d811e205055710b0af2fd6d12013413de2cfeab3814ab11771"
     },
     {
       "path": "editors/jadren-vscode/snippets/jadren.json",
@@ -3395,130 +3455,10 @@
       "sha256": "4c24841f4b5e260f94d3eac8cdd91d293a2c97ab4244f1b4f9fc88b070c9fb22"
     },
     {
-      "path": "examples/build/jadren-studio/app-data-append-if-revision.exe",
-      "source": "examples/build/jadren-studio/app-data-append-if-revision.exe",
-      "bytes": 366080,
-      "sha256": "55049fbb3058fb3a76885d1beeab48b57651b8ea73c13799191e18c15139df7d"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-data-append-if-revision.file-kernel32.def",
-      "source": "examples/build/jadren-studio/app-data-append-if-revision.file-kernel32.def",
-      "bytes": 528,
-      "sha256": "7331adfbd74e2eaf5cea8d4b220c76e8713fb4b75f5614fcee87f014bcfeaec6"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-data-append-if-revision.file-kernel32.lib",
-      "source": "examples/build/jadren-studio/app-data-append-if-revision.file-kernel32.lib",
-      "bytes": 7684,
-      "sha256": "6a75ad95e683958e72cb5eedb27b45d2ced429ad8d67db679ca8932b2728de3a"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-data-append-if-revision.file.c",
-      "source": "examples/build/jadren-studio/app-data-append-if-revision.file.c",
-      "bytes": 831659,
-      "sha256": "0ddf1805e2d658133f99c208bef63d552a3b4d25516d3c5fbeab70bfe52e8c80"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-data-append-if-revision.file.obj",
-      "source": "examples/build/jadren-studio/app-data-append-if-revision.file.obj",
-      "bytes": 412041,
-      "sha256": "39765b0cf97a6fac736549457cdb6b969ca5ab05eb14d43062faa06657e2f83f"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-data-append-if-revision.obj",
-      "source": "examples/build/jadren-studio/app-data-append-if-revision.obj",
-      "bytes": 7836,
-      "sha256": "53f2118812cc5eb89d23361b0c5854089e16f9adc3da74993e292318a82c6987"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-data-append-if-revision.region-kernel32.def",
-      "source": "examples/build/jadren-studio/app-data-append-if-revision.region-kernel32.def",
-      "bytes": 87,
-      "sha256": "cb065fde775085ee196052fe479e17521bfe37593fb06757275d1db91fe6f503"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-data-append-if-revision.region-kernel32.lib",
-      "source": "examples/build/jadren-studio/app-data-append-if-revision.region-kernel32.lib",
-      "bytes": 2074,
-      "sha256": "71c29a43af27b4cefb0749166988feb2740d1a504e0dfa2e124c895c36e9c749"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-data-append-if-revision.region.c",
-      "source": "examples/build/jadren-studio/app-data-append-if-revision.region.c",
-      "bytes": 92695,
-      "sha256": "233e1142ea718e2085d88aca5f5e9858889af7f0e7ab732e6b9b43a038de23be"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-data-append-if-revision.region.obj",
-      "source": "examples/build/jadren-studio/app-data-append-if-revision.region.obj",
-      "bytes": 37644,
-      "sha256": "5c9b4dc1d302cc9b9cb09adbebf83d755119b97122ccf0fa02313fccde3c9964"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-table-sort.console.ll",
-      "source": "examples/build/jadren-studio/app-table-sort.console.ll",
-      "bytes": 3777,
-      "sha256": "062bdd0be304b92a9a214c40a8620f4c61b9bcfd16a48320c3d5fba55dcc237b"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-table-sort.console.obj",
-      "source": "examples/build/jadren-studio/app-table-sort.console.obj",
-      "bytes": 1751,
-      "sha256": "2089b4b2b398216bdb22462a7659c05b4cadf81ed5ac80092dfd880b2cc170c8"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-table-sort.exe",
-      "source": "examples/build/jadren-studio/app-table-sort.exe",
-      "bytes": 349696,
-      "sha256": "1bad9752a51540dec4bf88855ecf2a989fb5fa3ab52dd057ebe45c4750d54c2a"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-table-sort.file-kernel32.def",
-      "source": "examples/build/jadren-studio/app-table-sort.file-kernel32.def",
-      "bytes": 528,
-      "sha256": "7331adfbd74e2eaf5cea8d4b220c76e8713fb4b75f5614fcee87f014bcfeaec6"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-table-sort.file-kernel32.lib",
-      "source": "examples/build/jadren-studio/app-table-sort.file-kernel32.lib",
-      "bytes": 7684,
-      "sha256": "6a75ad95e683958e72cb5eedb27b45d2ced429ad8d67db679ca8932b2728de3a"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-table-sort.file.c",
-      "source": "examples/build/jadren-studio/app-table-sort.file.c",
-      "bytes": 841423,
-      "sha256": "fd0a5473957bbd2dc407cef30d056f9495c4afa039c10b3f6f993dbfb8cba2f1"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-table-sort.file.obj",
-      "source": "examples/build/jadren-studio/app-table-sort.file.obj",
-      "bytes": 425407,
-      "sha256": "6542d3bbc834e778822ae587219a572f56c6ed264a1b98f21102ff2385088a15"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-table-sort.kernel32.def",
-      "source": "examples/build/jadren-studio/app-table-sort.kernel32.def",
-      "bytes": 61,
-      "sha256": "d30800f82641b673e89fed0fc94876cb084847735a8b874402e1fcea472a4b1f"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-table-sort.kernel32.lib",
-      "source": "examples/build/jadren-studio/app-table-sort.kernel32.lib",
-      "bytes": 1700,
-      "sha256": "ba18e1ffb85c5aa1093a5d59a61e9cc2fc5bb9505a7394810b97316c32896466"
-    },
-    {
-      "path": "examples/build/jadren-studio/app-table-sort.obj",
-      "source": "examples/build/jadren-studio/app-table-sort.obj",
-      "bytes": 7089,
-      "sha256": "83cb9b091d5a77fdcca2e08c10021ae7a668f66af18040c9e21ec6ae9d264df0"
-    },
-    {
       "path": "examples/camera-controller.jdn",
       "source": "examples/camera-controller.jdn",
-      "bytes": 1925,
-      "sha256": "591947cb5eba7d7dd337e4e567cf9a6566edd7df56b8bf476e7dae02f2651968"
+      "bytes": 1872,
+      "sha256": "1a61b046c8da2c4bf60c3d3ccd912fe60044fab36ecf312df7309fbe08ec3680"
     },
     {
       "path": "examples/console-app-fs-project/jadren.lock",
@@ -4867,14 +4807,14 @@
     {
       "path": "examples/invalid/learning-type-mismatch.jdn",
       "source": "examples/invalid/learning-type-mismatch.jdn",
-      "bytes": 114,
-      "sha256": "b93cedc1807e24b17cc1bfe38435fc1bd524e966124501c7196c630cb37c4ca2"
+      "bytes": 108,
+      "sha256": "e950731d53139bca3194530d9a4b4c12bb546888d5785657765910cc9a349403"
     },
     {
       "path": "examples/invalid/learning-use-after-move.jdn",
       "source": "examples/invalid/learning-use-after-move.jdn",
-      "bytes": 146,
-      "sha256": "6a1d9337067de5908e41ae765824f4f490510d376335c51991575b55edc60585"
+      "bytes": 139,
+      "sha256": "b608723245f3f2ae639f9c69774094f72d62785cd23070482b650c755a1a6c6b"
     },
     {
       "path": "examples/invalid/memory-effects/borrow-conflict.jdn",
@@ -5089,14 +5029,14 @@
     {
       "path": "examples/learning-basics.jdn",
       "source": "examples/learning-basics.jdn",
-      "bytes": 516,
-      "sha256": "e8ee4243521e64909f63079a42d4f68ab22dfc94e8c906b9f9704f02130abfb9"
+      "bytes": 495,
+      "sha256": "e94ca99966922e3ecd87171b2897ed1f7796900cef44791dcc204c158d070a1d"
     },
     {
       "path": "examples/learning-slice.jdn",
       "source": "examples/learning-slice.jdn",
-      "bytes": 336,
-      "sha256": "4d318b180f9b626b63844ef8cc6e74350f92091fa39c1b11bd7b9fcd0d68f0c2"
+      "bytes": 324,
+      "sha256": "96f8fc7342a177f95ba6d8cb8886374c7153de024f3158b79ae572d0bcf6b3d7"
     },
     {
       "path": "examples/lesson-calculations.jdn",
@@ -7027,14 +6967,14 @@
     {
       "path": "examples/selfhost/token_counter.corpus",
       "source": "examples/selfhost/token_counter.corpus",
-      "bytes": 6541,
-      "sha256": "16e17a90db3c640b0ced71f8c4e3119b2b8d9067974fea4c61a62e8dc948bc0f"
+      "bytes": 6382,
+      "sha256": "12f914fba38471ac37692c4c5f023d87b85c907feb7c4f48cda7da0e9e4a0762"
     },
     {
       "path": "examples/selfhost/token_counter.jdn",
       "source": "examples/selfhost/token_counter.jdn",
-      "bytes": 1672710,
-      "sha256": "ddfd9c7280a7c5564e8ab19e9c49ac7af5832fff2d491a392dcb27adb7d11d66"
+      "bytes": 1661582,
+      "sha256": "4b8fe9f865bbf1a2ee37dbd449b96f4ee86a498da07f09dec433716715c926dc"
     },
     {
       "path": "examples/selfhost/typed-float64-process-entry-stage2.jdn",
@@ -9295,14 +9235,14 @@
     {
       "path": "examples/vector-slice2.jdn",
       "source": "examples/vector-slice2.jdn",
-      "bytes": 245,
-      "sha256": "0ec31802cd58537275402e1b50cf7917e40b4e0447e040f8e4898a01cba2e33f"
+      "bytes": 238,
+      "sha256": "0b663573e7b82593a3f974ea4578cf044c34495ecca0ab18617ce3d28c3deb19"
     },
     {
       "path": "examples/vector-slice3.jdn",
       "source": "examples/vector-slice3.jdn",
-      "bytes": 245,
-      "sha256": "1ad8ee82597b92635ab6fdc40c5764c526af26fc074bf350a0e23f7f56e3c8db"
+      "bytes": 238,
+      "sha256": "fe4101f2debd8c5501b43482bc058f2cd55886d64b29399dbaef27423b60b2b5"
     },
     {
       "path": "examples/vector-slice8.jdn",

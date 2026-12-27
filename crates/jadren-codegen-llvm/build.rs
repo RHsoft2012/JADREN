@@ -22,6 +22,8 @@ fn main() {
 
 fn configure_windows() {
     let prefix = env::var_os("JADREN_LLVM_PREFIX")
+        .filter(|path| !path.is_empty())
+        .or_else(|| env::var_os("LLVM_SYS_221_PREFIX").filter(|path| !path.is_empty()))
         .map(PathBuf::from)
         .unwrap_or_else(default_llvm_prefix);
     let import_library = prefix.join("lib").join("LLVM-C.lib");

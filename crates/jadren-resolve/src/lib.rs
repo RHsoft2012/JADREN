@@ -108,7 +108,7 @@ pub enum SymbolKind {
     Field,
 }
 
-/// Declared visibility retained for JAD-403 enforcement.
+/// Declared visibility retained for access checks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeclaredVisibility {
     /// Visible only inside the owning module/type.
@@ -194,7 +194,7 @@ pub struct ModuleMember {
     pub kind: SymbolKind,
     /// Name declaration range.
     pub span: Span,
-    /// Declared visibility; enforcement belongs to JAD-403.
+    /// Declared visibility for subsequent access checks.
     pub visibility: DeclaredVisibility,
     /// Portable explicit function signature for cross-file call checking.
     pub function_signature: Option<ModuleFunctionSignature>,
@@ -589,7 +589,7 @@ pub struct ResolutionOutput {
     pub imports: Vec<ImportBinding>,
     /// Bound references in stable source order.
     pub references: Vec<ResolvedReference>,
-    /// References deferred to JAD-402/JAD-404.
+    /// References deferred to later resolution phases.
     pub unresolved: Vec<UnresolvedReference>,
     /// Duplicate definition and structural diagnostics.
     pub diagnostics: Vec<Diagnostic>,
@@ -1315,6 +1315,29 @@ impl<'source> Resolver<'source> {
             "net_tls_send_all_prefix",
             "net_tls_receive",
             "net_tls_close",
+            "crypto_random_bytes_exact",
+            "crypto_sha256_exact",
+            "crypto_hmac_sha256_exact",
+            "crypto_password_pbkdf2_sha256_v1_exact",
+            "crypto_password_scrypt_dotaznik_v1_exact",
+            "crypto_equal_32_exact",
+            "postgres_connect_start_exact",
+            "postgres_connect_poll",
+            "postgres_query_start_exact",
+            "postgres_query_poll_exact",
+            "postgres_transaction_start",
+            "postgres_connection_close",
+            "filesystem_root_open_exact",
+            "filesystem_upload_begin_exact",
+            "filesystem_upload_write_exact",
+            "filesystem_upload_seal",
+            "filesystem_upload_publish_exact",
+            "filesystem_upload_abort",
+            "filesystem_upload_close",
+            "filesystem_root_close",
+            "filesystem_read_open_exact",
+            "filesystem_read_at_exact",
+            "filesystem_read_close",
             "net_tcp_connect",
             "net_tcp_connect_dns",
             "net_tcp_listen",
@@ -1641,18 +1664,23 @@ impl<'source> Resolver<'source> {
             self.set_canonical_path(symbol, &format!("core.{name}"));
         }
         for name in VALUES {
-            let symbol = self.define(
-                root,
-                name,
-                Namespace::Value,
-                SymbolKind::BuiltinValue,
-                span,
-                None,
-                DeclaredVisibility::Public,
-                SymbolOrigin::Builtin,
-            );
-            self.set_canonical_path(symbol, &format!("core.{name}"));
+            self.define_builtin_value(root, name);
         }
+    }
+
+    fn define_builtin_value(&mut self, root: ScopeId, name: &str) -> SymbolId {
+        let symbol = self.define(
+            root,
+            name,
+            Namespace::Value,
+            SymbolKind::BuiltinValue,
+            Span::empty(self.source.id(), 0),
+            None,
+            DeclaredVisibility::Public,
+            SymbolOrigin::Builtin,
+        );
+        self.set_canonical_path(symbol, &format!("core.{name}"));
+        symbol
     }
 
     fn resolve_imports(&mut self, root: ScopeId) {
@@ -2424,7 +2452,44 @@ impl<'source> Resolver<'source> {
     }
 
     fn resolve_name(&mut self, scope: ScopeId, name: &str, span: Span, namespace: Namespace) {
-        if let Some(symbol) = self.lookup(scope, namespace, name) {
+        // These signatures were already supported by type checking and native
+        // lowering. Bind them on first use to preserve existing user declarations
+        // and deterministic HIR/MIR symbol IDs in unrelated compilation units.
+        const DEFERRED_BUILTINS: &[&str] = &[
+            "buffer_append_move",
+            "buffer_append_move_status",
+            "string_builder_append_bytes_prefix",
+            "file_read_at_path",
+            "app_state_save_atomic_if_revision",
+            "app_list_move_text",
+            "app_list_move_text_if_revision",
+            "app_table_move_row",
+            "app_table_move_row_if_revision",
+            "app_table_filter_text_ex_if_revision",
+            "net_tcp_send_all",
+            "net_tcp_send_all_prefix",
+            "ui_app_window_set_constraints",
+            "ui_app_window_min_width",
+            "ui_app_window_min_height",
+            "ui_app_window_max_width",
+            "ui_app_window_max_height",
+            "ui_app_table_index_find_int_if_revision",
+            "ui_app_table_index_find_uint_if_revision",
+            "ui_app_table_index_find_float_if_revision",
+            "ui_app_table_index_find_bool_if_revision",
+            "ui_table_index_find_int_if_revision",
+            "ui_table_index_find_uint_if_revision",
+            "ui_table_index_find_float_if_revision",
+            "ui_table_index_find_bool_if_revision",
+        ];
+        let symbol = self.lookup(scope, namespace, name).or_else(|| {
+            if namespace != Namespace::Value || !DEFERRED_BUILTINS.contains(&name) {
+                return None;
+            }
+            let root = self.scopes.first()?.id;
+            Some(self.define_builtin_value(root, name))
+        });
+        if let Some(symbol) = symbol {
             self.references.push(ResolvedReference {
                 span,
                 namespace,
@@ -3025,6 +3090,201 @@ mod tests {
         let file = parse_file(source);
         let output = resolve(source, &file);
         (sources, output)
+    }
+
+    #[test]
+    fn resolves_existing_buffer_io_and_ui_calls_before_type_checking() {
+        let (_, output) = resolve_text(
+            "fn main() { buffer_append_move_status() string_builder_append_bytes_prefix()
+                file_read_at_path() app_state_save_atomic_if_revision() net_tcp_send_all()
+                net_tcp_send_all_prefix() ui_app_window_set_constraints()
+                ui_app_window_min_width() ui_app_window_min_height()
+                ui_app_window_max_width() ui_app_window_max_height()
+                ui_table_index_find_int_if_revision() ui_app_table_index_find_bool_if_revision() }",
+        );
+        assert!(output.unresolved.is_empty(), "{:?}", output.unresolved);
+        assert_eq!(output.references.len(), 13);
+        for reference in &output.references {
+            assert_eq!(
+                output.symbol(reference.symbol).unwrap().kind,
+                SymbolKind::BuiltinValue
+            );
+        }
+    }
+
+    #[test]
+    fn deferred_builtins_preserve_user_declarations_and_unrelated_symbol_ids() {
+        let (_, plain) = resolve_text("fn main() {}");
+        let (_, defined) =
+            resolve_text("fn main() { file_read_at_path() } fn file_read_at_path() {}");
+        assert!(!defined.has_errors());
+        assert_eq!(defined.symbols.len(), plain.symbols.len() + 1);
+        assert_eq!(
+            defined.symbol(defined.references[0].symbol).unwrap().kind,
+            SymbolKind::Function
+        );
+        let (_, used) = resolve_text("fn main() { file_read_at_path() file_read_at_path() }");
+        assert_eq!(used.symbols.len(), plain.symbols.len() + 1);
+        assert_eq!(used.references[0].symbol, used.references[1].symbol);
+    }
+
+    #[test]
+    fn resolves_crypto_random_exact_builtin_without_prefix_aliases() {
+        let (_, output) = resolve_text(
+            "module test; fn fill(output: write Slice<UInt8>) -> Int32 { return crypto_random_bytes_exact(output) }",
+        );
+        assert!(!output.has_errors(), "{:?}", output.diagnostics);
+        assert!(output.references.iter().any(|reference| {
+            output.symbol(reference.symbol).is_some_and(|symbol| {
+                symbol.name == "crypto_random_bytes_exact"
+                    && symbol.origin == SymbolOrigin::Builtin
+                    && symbol.kind == SymbolKind::BuiltinValue
+            })
+        }));
+        let (_, missing) = resolve_text(
+            "module test; fn fill(output: write Slice<UInt8>) { crypto_random_bytes(output) }",
+        );
+        assert!(
+            missing.unresolved.iter().any(|reference| {
+                reference.path == "crypto_random_bytes" && reference.namespace == Namespace::Value
+            }),
+            "a similar spelling must remain unresolved, never alias the builtin"
+        );
+    }
+
+    #[test]
+    fn resolves_crypto_password_exact_builtins_without_prefix_aliases() {
+        for (name, arguments) in [
+            ("crypto_sha256_exact", "input, output"),
+            ("crypto_hmac_sha256_exact", "input, input, output"),
+            (
+                "crypto_password_pbkdf2_sha256_v1_exact",
+                "input, input, output",
+            ),
+            (
+                "crypto_password_scrypt_dotaznik_v1_exact",
+                "input, input, output",
+            ),
+            ("crypto_equal_32_exact", "input, input"),
+        ] {
+            let (_, output) = resolve_text(&format!(
+                "module test; fn call(input: read Slice<UInt8>, output: write Slice<UInt8>) -> Int32 {{ return {name}({arguments}) }}",
+            ));
+            assert!(!output.has_errors(), "{name}: {:?}", output.diagnostics);
+            assert!(output.references.iter().any(|reference| {
+                output.symbol(reference.symbol).is_some_and(|symbol| {
+                    symbol.name == name
+                        && symbol.origin == SymbolOrigin::Builtin
+                        && symbol.kind == SymbolKind::BuiltinValue
+                })
+            }));
+            let alias = name.strip_suffix("_exact").expect("exact suffix");
+            let (_, missing) = resolve_text(&format!(
+                "module test; fn call(input: read Slice<UInt8>, output: write Slice<UInt8>) {{ {alias}({arguments}) }}",
+            ));
+            assert!(missing.unresolved.iter().any(|reference| {
+                reference.path == alias && reference.namespace == Namespace::Value
+            }));
+        }
+    }
+
+    #[test]
+    fn resolves_postgres_builtins_without_spelling_aliases() {
+        for (name, arguments) in [
+            ("postgres_connect_start_exact", "input, timeout, output"),
+            ("postgres_connect_poll", "handle"),
+            (
+                "postgres_query_start_exact",
+                "handle, input, input, timeout",
+            ),
+            ("postgres_query_poll_exact", "handle, output, meta"),
+            ("postgres_transaction_start", "handle, action, timeout"),
+            ("postgres_connection_close", "handle"),
+        ] {
+            let declaration = "input: read Slice<UInt8>, output: write Slice<UInt8>, meta: write Slice<UInt8>, handle: UInt64, timeout: UInt32, action: UInt8";
+            let (_, output) = resolve_text(&format!(
+                "module test; fn call({declaration}) -> Int32 {{ return {name}({arguments}) }}",
+            ));
+            assert!(!output.has_errors(), "{name}: {:?}", output.diagnostics);
+            assert!(
+                output.references.iter().any(|reference| {
+                    output.symbol(reference.symbol).is_some_and(|symbol| {
+                        symbol.name == name
+                            && symbol.origin == SymbolOrigin::Builtin
+                            && symbol.kind == SymbolKind::BuiltinValue
+                    })
+                }),
+                "{name} must be a registered builtin, not an inferred import"
+            );
+            let alias = format!("{name}_unreviewed");
+            let (_, missing) = resolve_text(&format!(
+                "module test; fn call({declaration}) {{ {alias}({arguments}) }}",
+            ));
+            assert!(missing.unresolved.iter().any(|reference| {
+                reference.path == alias && reference.namespace == Namespace::Value
+            }));
+        }
+    }
+
+    #[test]
+    fn resolves_filesystem_builtins_without_spelling_aliases() {
+        let calls = [
+            (
+                "filesystem_root_open_exact",
+                "input, identity, output, diagnostic",
+            ),
+            (
+                "filesystem_upload_begin_exact",
+                "handle, input, length, output, diagnostic",
+            ),
+            ("filesystem_upload_write_exact", "handle, input, diagnostic"),
+            ("filesystem_upload_seal", "handle, length, diagnostic"),
+            (
+                "filesystem_upload_publish_exact",
+                "handle, input, diagnostic",
+            ),
+            ("filesystem_upload_abort", "handle, diagnostic"),
+            ("filesystem_upload_close", "handle, diagnostic"),
+            ("filesystem_root_close", "handle, diagnostic"),
+            (
+                "filesystem_read_open_exact",
+                "handle, input, output, size_output, diagnostic",
+            ),
+            (
+                "filesystem_read_at_exact",
+                "handle, length, output, size_output, diagnostic",
+            ),
+            ("filesystem_read_close", "handle, diagnostic"),
+        ];
+        let declaration = "input: read Slice<UInt8>, identity: read Slice<UInt8>, output: write Slice<UInt8>, size_output: write Slice<UInt8>, diagnostic: write Slice<UInt8>, handle: UInt64, length: UInt64";
+        let mut registered = Vec::new();
+        for (name, arguments) in calls {
+            let (_, output) = resolve_text(&format!(
+                "module test; fn call({declaration}) -> Int32 {{ return {name}({arguments}) }}",
+            ));
+            if output.references.iter().any(|reference| {
+                output.symbol(reference.symbol).is_some_and(|symbol| {
+                    symbol.name == name
+                        && symbol.origin == SymbolOrigin::Builtin
+                        && symbol.kind == SymbolKind::BuiltinValue
+                })
+            }) {
+                assert!(!output.has_errors(), "{name}: {:?}", output.diagnostics);
+                registered.push(name);
+            }
+            let alias = format!("{name}_unreviewed");
+            let (_, missing) = resolve_text(&format!(
+                "module test; fn call({declaration}) {{ {alias}({arguments}) }}",
+            ));
+            assert!(missing.unresolved.iter().any(|reference| {
+                reference.path == alias && reference.namespace == Namespace::Value
+            }));
+        }
+        assert_eq!(
+            registered,
+            calls.map(|(name, _)| name),
+            "all eight exact names must be builtins, not inferred foreign imports"
+        );
     }
 
     #[test]

@@ -186,7 +186,7 @@ pub fn generate_c_header(
 /// Generates raw C# `DllImport` declarations for the verified C ABI.
 ///
 /// This is intentionally an internal layer: the generated structs expose raw
-/// pointers and lengths, while ownership validation belongs to JAD-807.
+/// pointers and lengths, with ownership checks handled separately.
 pub fn generate_csharp_bindings(
     source: &SourceFile,
     file: &AstFile,

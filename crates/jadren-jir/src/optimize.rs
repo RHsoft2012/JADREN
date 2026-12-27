@@ -449,6 +449,7 @@ fn pointer_root(
 /// rewritten; the pass only moves computations whose operands are defined
 /// outside the loop or by an earlier hoisted computation.
 pub fn canonicalize_loops_and_licm(module: &mut Module) -> OptimizationStats {
+    let aliases = analyze_aliases(module);
     let mut stats = OptimizationStats::default();
     for function in &mut module.functions {
         let stack_slots = function
@@ -467,7 +468,9 @@ pub fn canonicalize_loops_and_licm(module: &mut Module) -> OptimizationStats {
             let invariant_stack_slots = stack_slots
                 .iter()
                 .copied()
-                .filter(|pointer| !loop_has_memory_write(function, &loop_blocks, *pointer))
+                .filter(|pointer| {
+                    !loop_has_memory_write(function, &loop_blocks, *pointer, &aliases)
+                })
                 .collect::<BTreeSet<_>>();
             let loop_values = loop_blocks
                 .iter()
@@ -532,7 +535,12 @@ pub fn canonicalize_loops_and_licm(module: &mut Module) -> OptimizationStats {
     stats
 }
 
-fn loop_has_memory_write(function: &Function, loop_blocks: &[BlockId], pointer: ValueId) -> bool {
+fn loop_has_memory_write(
+    function: &Function,
+    loop_blocks: &[BlockId],
+    pointer: ValueId,
+    aliases: &AliasAnalysis,
+) -> bool {
     loop_blocks.iter().any(|block_id| {
         function.blocks[block_id.index()]
             .instructions
@@ -540,10 +548,44 @@ fn loop_has_memory_write(function: &Function, loop_blocks: &[BlockId], pointer: 
             .any(|instruction| match &instruction.kind {
                 InstructionKind::Store {
                     pointer: store_pointer,
+                    volatile,
                     ..
-                } => *store_pointer == pointer,
-                InstructionKind::Call { .. } => true,
-                _ => false,
+                } => {
+                    *volatile
+                        || aliases.relation(function.id, *store_pointer, pointer)
+                            != AliasRelation::NoAlias
+                }
+                // Only known memory-neutral instructions may be crossed.
+                // Calls, volatile operations, owning runtime operations and
+                // future opaque effects conservatively remain barriers.
+                InstructionKind::Constant(_)
+                | InstructionKind::Builtin(_)
+                | InstructionKind::StringLiteral { .. }
+                | InstructionKind::Aggregate { .. }
+                | InstructionKind::ExtractValue { .. }
+                | InstructionKind::ExtractElement { .. }
+                | InstructionKind::EnumConstruct { .. }
+                | InstructionKind::EnumTag { .. }
+                | InstructionKind::EnumExtract { .. }
+                | InstructionKind::Unary { .. }
+                | InstructionKind::Binary { .. }
+                | InstructionKind::Compare { .. }
+                | InstructionKind::Cast { .. }
+                | InstructionKind::Select { .. }
+                | InstructionKind::StackAlloc { .. }
+                | InstructionKind::Load {
+                    volatile: false, ..
+                }
+                | InstructionKind::Offset { .. }
+                | InstructionKind::BoundsCheck { .. }
+                | InstructionKind::VectorBoundsCheck { .. }
+                | InstructionKind::AssumeNoAlias { .. }
+                | InstructionKind::FunctionAddress { .. }
+                | InstructionKind::VectorSplat { .. }
+                | InstructionKind::VectorBinary { .. }
+                | InstructionKind::VectorExtract { .. }
+                | InstructionKind::VectorInsert { .. } => false,
+                _ => true,
             })
     })
 }
@@ -3541,6 +3583,508 @@ mod tests {
         );
         assert!(module.functions[0].blocks[2].instructions.is_empty());
         assert!(crate::verify(&module).is_empty());
+    }
+
+    // Keep the aggregate read on each side of a loop write observable to LICM.
+    // Value IDs deliberately identify both unique roots and derived aliases.
+    fn licm_alias_loop(
+        root_type: usize,
+        pointer_type: usize,
+        mutation: Vec<Instruction>,
+    ) -> Module {
+        let mut loop_instructions = vec![licm_instruction(
+            Some(value(6, root_type)),
+            InstructionKind::Load {
+                pointer: ValueId::new(1),
+                alignment: 4,
+                volatile: false,
+            },
+        )];
+        loop_instructions.extend(mutation);
+        loop_instructions.push(licm_instruction(
+            Some(value(9, root_type)),
+            InstructionKind::Load {
+                pointer: ValueId::new(1),
+                alignment: 4,
+                volatile: false,
+            },
+        ));
+        Module {
+            types: vec![
+                Type::Integer {
+                    signed: true,
+                    bits: 32,
+                },
+                Type::Pointer {
+                    pointee: TypeId::new(0),
+                    address_space: AddressSpace::Stack,
+                },
+                Type::Bool,
+                Type::Unit,
+                Type::Integer {
+                    signed: false,
+                    bits: 64,
+                },
+                Type::Array {
+                    element: TypeId::new(0),
+                    length: 4,
+                },
+                Type::Pointer {
+                    pointee: TypeId::new(5),
+                    address_space: AddressSpace::Stack,
+                },
+                Type::Pointer {
+                    pointee: TypeId::new(0),
+                    address_space: AddressSpace::Generic,
+                },
+                Type::Function {
+                    parameters: vec![],
+                    result: TypeId::new(3),
+                },
+                Type::Struct {
+                    fields: vec![TypeId::new(0), TypeId::new(0)],
+                },
+                Type::Pointer {
+                    pointee: TypeId::new(9),
+                    address_space: AddressSpace::Stack,
+                },
+                Type::Pointer {
+                    pointee: TypeId::new(5),
+                    address_space: AddressSpace::Generic,
+                },
+                Type::Integer {
+                    signed: false,
+                    bits: 8,
+                },
+                Type::Pointer {
+                    pointee: TypeId::new(12),
+                    address_space: AddressSpace::Heap,
+                },
+                Type::Struct {
+                    fields: vec![TypeId::new(13), TypeId::new(4), TypeId::new(4)],
+                },
+                Type::Pointer {
+                    pointee: TypeId::new(14),
+                    address_space: AddressSpace::Heap,
+                },
+                Type::Struct {
+                    fields: vec![TypeId::new(15), TypeId::new(4), TypeId::new(4)],
+                },
+                Type::Pointer {
+                    pointee: TypeId::new(16),
+                    address_space: AddressSpace::Stack,
+                },
+            ],
+            functions: vec![Function {
+                id: FunctionId::new(0),
+                name: "licm_alias_loop".to_owned(),
+                linkage: Linkage::Internal,
+                parameters: vec![crate::Parameter {
+                    value: ValueId::new(0),
+                    ty: TypeId::new(2),
+                    name: None,
+                }],
+                result: TypeId::new(3),
+                blocks: vec![
+                    Block {
+                        id: BlockId::new(0),
+                        parameters: vec![],
+                        instructions: vec![
+                            licm_instruction(
+                                Some(value(1, pointer_type)),
+                                InstructionKind::StackAlloc {
+                                    ty: TypeId::new(root_type),
+                                    count: None,
+                                },
+                            ),
+                            licm_instruction(
+                                Some(value(2, pointer_type)),
+                                InstructionKind::StackAlloc {
+                                    ty: TypeId::new(root_type),
+                                    count: None,
+                                },
+                            ),
+                            licm_instruction(
+                                Some(value(3, root_type)),
+                                InstructionKind::Constant(Constant::Zero),
+                            ),
+                            licm_store(1, 3),
+                            licm_store(2, 3),
+                            licm_instruction(
+                                Some(value(4, 4)),
+                                InstructionKind::Constant(Constant::Integer { value: 0 }),
+                            ),
+                            licm_instruction(
+                                Some(value(5, 0)),
+                                InstructionKind::Constant(Constant::Integer { value: 7 }),
+                            ),
+                            licm_instruction(
+                                Some(value(11, 16)),
+                                InstructionKind::Constant(Constant::Zero),
+                            ),
+                            licm_instruction(
+                                Some(value(12, 17)),
+                                InstructionKind::StackAlloc {
+                                    ty: TypeId::new(16),
+                                    count: None,
+                                },
+                            ),
+                            licm_store(12, 11),
+                        ],
+                        terminator: Terminator::Jump {
+                            target: BlockId::new(1),
+                            arguments: vec![],
+                        },
+                        span: None,
+                    },
+                    Block {
+                        id: BlockId::new(1),
+                        parameters: vec![],
+                        instructions: vec![],
+                        terminator: Terminator::Branch {
+                            condition: ValueId::new(0),
+                            then_target: BlockId::new(2),
+                            then_arguments: vec![],
+                            else_target: BlockId::new(3),
+                            else_arguments: vec![],
+                        },
+                        span: None,
+                    },
+                    Block {
+                        id: BlockId::new(2),
+                        parameters: vec![],
+                        instructions: loop_instructions,
+                        terminator: Terminator::Jump {
+                            target: BlockId::new(1),
+                            arguments: vec![],
+                        },
+                        span: None,
+                    },
+                    Block {
+                        id: BlockId::new(3),
+                        parameters: vec![],
+                        instructions: vec![],
+                        terminator: Terminator::Return { value: None },
+                        span: None,
+                    },
+                ],
+                span: None,
+            }],
+        }
+    }
+
+    fn licm_instruction(result: Option<TypedValue>, kind: InstructionKind) -> Instruction {
+        Instruction {
+            result,
+            kind,
+            span: None,
+        }
+    }
+
+    fn licm_store(pointer: usize, stored: usize) -> Instruction {
+        licm_instruction(
+            None,
+            InstructionKind::Store {
+                pointer: ValueId::new(pointer),
+                value: ValueId::new(stored),
+                alignment: 4,
+                volatile: false,
+            },
+        )
+    }
+
+    fn assert_licm_load_positions(
+        mut module: Module,
+        expected_hoisted: usize,
+        expected_scalars: usize,
+    ) {
+        super::renumber_values(&mut module.functions[0]);
+        assert!(
+            crate::verify(&module).is_empty(),
+            "input: {:?}",
+            crate::verify(&module)
+        );
+        let mut duplicate = module.clone();
+        let stats = super::canonicalize_loops_and_licm(&mut module);
+        let duplicate_stats = super::canonicalize_loops_and_licm(&mut duplicate);
+        assert_eq!(stats, duplicate_stats);
+        assert_eq!(module.to_text(), duplicate.to_text());
+        assert_eq!(stats.canonicalized_loops, 1);
+        assert_eq!(
+            stats.hoisted_loop_instructions,
+            expected_hoisted + expected_scalars
+        );
+        let load_count = |block: &Block| {
+            block
+                .instructions
+                .iter()
+                .filter(|instruction| matches!(instruction.kind, InstructionKind::Load { .. }))
+                .count()
+        };
+        assert_eq!(load_count(&module.functions[0].blocks[0]), expected_hoisted);
+        assert_eq!(
+            load_count(&module.functions[0].blocks[2]),
+            2 - expected_hoisted
+        );
+        assert!(
+            crate::verify(&module).is_empty(),
+            "output: {:?}",
+            crate::verify(&module)
+        );
+        // Every existing release pass must keep both verified runs deterministic.
+        for pass in [
+            super::inline_tiny_functions,
+            super::promote_scalar_stack_slots,
+            super::fold_constants,
+            super::eliminate_proven_bounds_checks,
+            super::eliminate_redundant_bounds_checks,
+            super::eliminate_redundant_offsets,
+            super::canonicalize_loops_and_licm,
+            super::simplify_cfg_and_dce,
+        ] {
+            assert_eq!(pass(&mut module), pass(&mut duplicate));
+            assert_eq!(module.to_text(), duplicate.to_text());
+            assert!(
+                crate::verify(&module).is_empty(),
+                "pass output: {:?}",
+                crate::verify(&module)
+            );
+        }
+    }
+
+    #[test]
+    fn licm_keeps_array_root_loads_after_derived_offset_store() {
+        assert_licm_load_positions(
+            licm_alias_loop(
+                5,
+                6,
+                vec![
+                    licm_instruction(
+                        Some(value(7, 1)),
+                        InstructionKind::Offset {
+                            base: ValueId::new(1),
+                            indices: vec![ValueId::new(4), ValueId::new(4)],
+                        },
+                    ),
+                    licm_store(7, 5),
+                ],
+            ),
+            0,
+            0,
+        );
+    }
+
+    #[test]
+    fn licm_keeps_array_root_loads_after_offset_and_pointer_cast_store() {
+        assert_licm_load_positions(
+            licm_alias_loop(
+                5,
+                6,
+                vec![
+                    licm_instruction(
+                        Some(value(7, 1)),
+                        InstructionKind::Offset {
+                            base: ValueId::new(1),
+                            indices: vec![ValueId::new(4), ValueId::new(4)],
+                        },
+                    ),
+                    licm_instruction(
+                        Some(value(8, 7)),
+                        InstructionKind::Cast {
+                            op: crate::CastOp::PointerCast,
+                            value: ValueId::new(7),
+                            target: TypeId::new(7),
+                        },
+                    ),
+                    licm_store(8, 5),
+                ],
+            ),
+            0,
+            0,
+        );
+    }
+
+    #[test]
+    fn licm_keeps_record_root_loads_after_field_store() {
+        assert_licm_load_positions(
+            licm_alias_loop(
+                9,
+                10,
+                vec![
+                    licm_instruction(
+                        Some(value(7, 1)),
+                        InstructionKind::Offset {
+                            base: ValueId::new(1),
+                            indices: vec![ValueId::new(4), ValueId::new(4)],
+                        },
+                    ),
+                    licm_store(7, 5),
+                ],
+            ),
+            0,
+            0,
+        );
+    }
+
+    #[test]
+    fn licm_keeps_root_loads_when_store_pointer_has_unknown_provenance() {
+        assert_licm_load_positions(
+            licm_alias_loop(
+                0,
+                1,
+                vec![
+                    licm_instruction(
+                        Some(value(7, 1)),
+                        InstructionKind::Select {
+                            condition: ValueId::new(0),
+                            when_true: ValueId::new(1),
+                            when_false: ValueId::new(2),
+                        },
+                    ),
+                    licm_store(7, 5),
+                ],
+            ),
+            0,
+            1,
+        );
+    }
+
+    #[test]
+    fn licm_still_hoists_loads_when_derived_store_has_distinct_stack_root() {
+        assert_licm_load_positions(
+            licm_alias_loop(
+                5,
+                6,
+                vec![
+                    licm_instruction(
+                        Some(value(7, 1)),
+                        InstructionKind::Offset {
+                            base: ValueId::new(2),
+                            indices: vec![ValueId::new(4), ValueId::new(4)],
+                        },
+                    ),
+                    licm_instruction(
+                        Some(value(8, 7)),
+                        InstructionKind::Cast {
+                            op: crate::CastOp::PointerCast,
+                            value: ValueId::new(7),
+                            target: TypeId::new(7),
+                        },
+                    ),
+                    licm_store(8, 5),
+                ],
+            ),
+            2,
+            0,
+        );
+    }
+
+    #[test]
+    fn licm_keeps_stack_loads_across_direct_and_indirect_calls() {
+        for indirect in [false, true] {
+            let mut module = licm_alias_loop(
+                0,
+                1,
+                if indirect {
+                    vec![licm_instruction(
+                        None,
+                        InstructionKind::IndirectCall {
+                            callee: ValueId::new(10),
+                            arguments: vec![],
+                        },
+                    )]
+                } else {
+                    vec![licm_instruction(
+                        None,
+                        InstructionKind::Call {
+                            function: FunctionId::new(1),
+                            arguments: vec![],
+                        },
+                    )]
+                },
+            );
+            module.functions.push(Function {
+                id: FunctionId::new(1),
+                name: "opaque_writer".to_owned(),
+                linkage: Linkage::Import,
+                parameters: vec![],
+                result: TypeId::new(3),
+                blocks: vec![],
+                span: None,
+            });
+            if indirect {
+                module.functions[0].blocks[0]
+                    .instructions
+                    .push(licm_instruction(
+                        Some(value(10, 8)),
+                        InstructionKind::FunctionAddress {
+                            function: FunctionId::new(1),
+                        },
+                    ));
+            }
+            assert_licm_load_positions(module, 0, 0);
+        }
+    }
+
+    #[test]
+    fn licm_keeps_stack_loads_across_runtime_descriptor_mutation() {
+        assert_licm_load_positions(
+            licm_alias_loop(
+                0,
+                1,
+                vec![licm_instruction(
+                    Some(value(8, 2)),
+                    InstructionKind::BufferResizeMoveOwnedString {
+                        descriptor: ValueId::new(12),
+                        new_length: ValueId::new(4),
+                        element: TypeId::new(14),
+                        status_result: false,
+                    },
+                )],
+            ),
+            0,
+            0,
+        );
+    }
+
+    #[test]
+    fn licm_keeps_stack_loads_across_owning_buffer_drop() {
+        assert_licm_load_positions(
+            licm_alias_loop(
+                0,
+                1,
+                vec![licm_instruction(
+                    None,
+                    InstructionKind::OwnedStringBufferDrop {
+                        value: ValueId::new(11),
+                        element: TypeId::new(14),
+                    },
+                )],
+            ),
+            0,
+            0,
+        );
+    }
+
+    #[test]
+    fn licm_keeps_stack_loads_across_volatile_store_to_distinct_root() {
+        assert_licm_load_positions(
+            licm_alias_loop(
+                0,
+                1,
+                vec![licm_instruction(
+                    None,
+                    InstructionKind::Store {
+                        pointer: ValueId::new(2),
+                        value: ValueId::new(5),
+                        alignment: 4,
+                        volatile: true,
+                    },
+                )],
+            ),
+            0,
+            0,
+        );
     }
 
     #[test]

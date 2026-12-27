@@ -231,7 +231,7 @@ pub enum MirOperandKind {
         kind: MirPropagationKind,
         residual_type: TypeId,
     },
-    /// Transitional high-level value eliminated by JAD-515C CFG lowering.
+    /// Transitional high-level value eliminated by CFG lowering.
     HighLevel(Box<HirExpression>),
 }
 
@@ -279,7 +279,7 @@ pub enum MirStatement {
     },
     /// Evaluates side effects without retaining a result.
     Evaluate {
-        /// Typed source computation; absent only for return materialization before JAD-515B.
+        /// Typed source computation. May be absent for legacy return materialization.
         value: Option<MirOperand>,
         accesses: Vec<PlaceAccess>,
         span: Span,
@@ -2543,6 +2543,72 @@ impl<'a> Builder<'a> {
                 for (index, argument) in arguments.iter().enumerate() {
                     let builtin_borrow_capability = match &callee.kind {
                         MirOperandKind::Function { name, .. } => match name.as_str() {
+                            "crypto_random_bytes_exact" if index == 0 => Some(Capability::Write),
+                            "crypto_sha256_exact" if index == 0 => Some(Capability::Read),
+                            "crypto_sha256_exact" if index == 1 => Some(Capability::Write),
+                            "crypto_hmac_sha256_exact"
+                            | "crypto_password_pbkdf2_sha256_v1_exact"
+                            | "crypto_password_scrypt_dotaznik_v1_exact"
+                                if index < 2 =>
+                            {
+                                Some(Capability::Read)
+                            }
+                            "crypto_hmac_sha256_exact"
+                            | "crypto_password_pbkdf2_sha256_v1_exact"
+                            | "crypto_password_scrypt_dotaznik_v1_exact"
+                                if index == 2 =>
+                            {
+                                Some(Capability::Write)
+                            }
+                            "crypto_equal_32_exact" if index < 2 => Some(Capability::Read),
+                            "postgres_connect_start_exact" if index == 0 => Some(Capability::Read),
+                            "postgres_connect_start_exact" if index == 2 => Some(Capability::Write),
+                            "postgres_query_start_exact" if matches!(index, 1 | 2) => {
+                                Some(Capability::Read)
+                            }
+                            "postgres_query_poll_exact" if matches!(index, 1 | 2) => {
+                                Some(Capability::Write)
+                            }
+                            "filesystem_root_open_exact" if matches!(index, 0 | 1) => {
+                                Some(Capability::Read)
+                            }
+                            "filesystem_root_open_exact" if matches!(index, 2 | 3) => {
+                                Some(Capability::Write)
+                            }
+                            "filesystem_read_open_exact" if index == 1 => Some(Capability::Read),
+                            "filesystem_read_open_exact" if matches!(index, 2..=4) => {
+                                Some(Capability::Write)
+                            }
+                            "filesystem_read_at_exact" if matches!(index, 2..=4) => {
+                                Some(Capability::Write)
+                            }
+                            "filesystem_read_close" if index == 1 => Some(Capability::Write),
+                            "filesystem_upload_begin_exact" if index == 1 => Some(Capability::Read),
+                            "filesystem_upload_begin_exact" if matches!(index, 3 | 4) => {
+                                Some(Capability::Write)
+                            }
+                            "filesystem_upload_write_exact" | "filesystem_upload_publish_exact"
+                                if index == 1 =>
+                            {
+                                Some(Capability::Read)
+                            }
+                            "filesystem_upload_write_exact"
+                            | "filesystem_upload_seal"
+                            | "filesystem_upload_publish_exact"
+                                if index == 2 =>
+                            {
+                                Some(Capability::Write)
+                            }
+                            "filesystem_upload_abort"
+                            | "filesystem_upload_close"
+                            | "filesystem_root_close"
+                            | "filesystem_read_open_exact"
+                            | "filesystem_read_at_exact"
+                            | "filesystem_read_close"
+                                if index == 1 =>
+                            {
+                                Some(Capability::Write)
+                            }
                             "string_length" if index == 0 => Some(Capability::Read),
                             "string_equals" if index < 2 => Some(Capability::Read),
                             "file_delete"
@@ -5524,6 +5590,524 @@ mod tests {
                 .iter()
                 .any(|error| error.code == "J0503")
         );
+    }
+
+    #[test]
+    fn crypto_random_exact_borrows_write_without_consuming_storage() {
+        let (module, types) = lower(
+            "module test; fn fill(data: Buffer<UInt8>) -> UIntSize { crypto_random_bytes_exact(data); return buffer_length(data) } fn array() -> UInt8 { var bytes: [UInt8; 1] = [0u8]; crypto_random_bytes_exact(bytes); return bytes[0usize] }",
+        );
+        assert!(verify_mir(&module, &types).is_empty());
+        assert!(analyze_moves(&module).is_empty());
+        assert!(analyze_borrows(&module, &types).is_empty());
+    }
+
+    #[test]
+    fn crypto_random_exact_rejects_active_read_and_write_aliases() {
+        for capability in ["read", "write"] {
+            let (module, types) = lower(&format!(
+                "module test; fn fill(data: Buffer<UInt8>) {{ let view: {capability} Buffer<UInt8> = data; crypto_random_bytes_exact(data); print(buffer_length(view)) }}",
+            ));
+            let errors = analyze_borrows(&module, &types);
+            assert!(
+                errors.iter().any(|error| error.code == "J0503"),
+                "{capability}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn crypto_random_exact_accepts_ended_read_borrow_after_lifetime_inference() {
+        let (mut module, types) = lower(
+            "module test; fn fill(data: Buffer<UInt8>) { let view: read Buffer<UInt8> = data; print(buffer_length(view)); crypto_random_bytes_exact(data) }",
+        );
+        infer_lifetimes(&mut module);
+        assert!(analyze_borrows(&module, &types).is_empty());
+    }
+
+    #[test]
+    fn crypto_password_exact_read_read_borrows_do_not_consume_storage() {
+        for (builtin, arguments) in [
+            ("crypto_sha256_exact", "input, output"),
+            ("crypto_hmac_sha256_exact", "input, input, output"),
+            (
+                "crypto_password_pbkdf2_sha256_v1_exact",
+                "input, input, output",
+            ),
+            (
+                "crypto_password_scrypt_dotaznik_v1_exact",
+                "input, input, output",
+            ),
+            ("crypto_equal_32_exact", "input, input"),
+        ] {
+            for storage in ["Buffer<UInt8>", "write Buffer<UInt8>", "read Buffer<UInt8>"] {
+                let (mut module, types) = lower(&format!(
+                    "module test; fn call(input: {storage}, output: Buffer<UInt8>) -> UIntSize {{ {builtin}({arguments}); return buffer_length(input) + buffer_length(output) }}",
+                ));
+                assert!(verify_mir(&module, &types).is_empty());
+                assert!(analyze_moves(&module).is_empty(), "{builtin}/{storage}");
+                infer_lifetimes(&mut module);
+                assert!(
+                    analyze_borrows(&module, &types).is_empty(),
+                    "{builtin}/{storage}: {:?}",
+                    analyze_borrows(&module, &types)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn crypto_password_exact_rejects_read_write_argument_aliases() {
+        for (builtin, arguments) in [
+            ("crypto_sha256_exact", "data, data"),
+            ("crypto_hmac_sha256_exact", "data, other, data"),
+            ("crypto_hmac_sha256_exact", "other, data, data"),
+            (
+                "crypto_password_pbkdf2_sha256_v1_exact",
+                "data, other, data",
+            ),
+            (
+                "crypto_password_scrypt_dotaznik_v1_exact",
+                "data, other, data",
+            ),
+            (
+                "crypto_password_pbkdf2_sha256_v1_exact",
+                "other, data, data",
+            ),
+            (
+                "crypto_password_scrypt_dotaznik_v1_exact",
+                "other, data, data",
+            ),
+            (
+                "crypto_sha256_exact",
+                "buffer_slice(data, 0usize, 1usize), buffer_slice_write(data, 0usize, 1usize)",
+            ),
+        ] {
+            let (module, types) = lower(&format!(
+                "module test; fn call(data: Buffer<UInt8>, other: Buffer<UInt8>) {{ {builtin}({arguments}) }}",
+            ));
+            let errors = analyze_borrows(&module, &types);
+            assert!(
+                errors.iter().any(|error| error.code == "J0503"),
+                "{builtin}/{arguments}: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn crypto_password_exact_respects_active_loans_and_explicit_returns() {
+        for (builtin, arguments) in [
+            ("crypto_sha256_exact", "data, output"),
+            ("crypto_hmac_sha256_exact", "data, data, output"),
+            (
+                "crypto_password_pbkdf2_sha256_v1_exact",
+                "data, data, output",
+            ),
+            (
+                "crypto_password_scrypt_dotaznik_v1_exact",
+                "data, data, output",
+            ),
+            ("crypto_equal_32_exact", "data, data"),
+        ] {
+            let (conflict, types) = lower(&format!(
+                "module test; fn call(data: Buffer<UInt8>, output: Buffer<UInt8>) {{ let loan: write Buffer<UInt8> = data; {builtin}({arguments}); print(buffer_length(loan)) }}",
+            ));
+            assert!(
+                analyze_borrows(&conflict, &types)
+                    .iter()
+                    .any(|error| error.code == "J0503"),
+                "{builtin}"
+            );
+            let (mut ended, types) = lower(&format!(
+                "module test; fn call(data: Buffer<UInt8>, output: Buffer<UInt8>) {{ let loan: write Buffer<UInt8> = data; loan[0usize] = 0u8; {builtin}({arguments}) }}",
+            ));
+            infer_lifetimes(&mut ended);
+            assert!(
+                analyze_borrows(&ended, &types).is_empty(),
+                "{builtin}: {:?}",
+                analyze_borrows(&ended, &types)
+            );
+            let (missing_return, types) = lower(&format!(
+                "module test; fn call(data: read Slice<UInt8>, output: write Slice<UInt8>) -> Int32 {{ {builtin}({arguments}) }}",
+            ));
+            assert!(
+                verify_mir(&missing_return, &types)
+                    .iter()
+                    .any(|error| error.code == "J0502"),
+                "{builtin}: {:?}",
+                verify_mir(&missing_return, &types)
+            );
+        }
+    }
+
+    #[test]
+    fn postgres_calls_preserve_read_read_storage_and_reject_aliases() {
+        for storage in ["Buffer<UInt8>", "read Buffer<UInt8>", "write Buffer<UInt8>"] {
+            let (mut module, types) = lower(&format!(
+                "module test; fn call(input: {storage}, handle: UInt64, timeout: UInt32) -> UIntSize {{ postgres_query_start_exact(handle, input, input, timeout); return buffer_length(input) }}",
+            ));
+            assert!(verify_mir(&module, &types).is_empty());
+            assert!(analyze_moves(&module).is_empty(), "{storage}");
+            infer_lifetimes(&mut module);
+            assert!(
+                analyze_borrows(&module, &types).is_empty(),
+                "{storage}: {:?}",
+                analyze_borrows(&module, &types)
+            );
+        }
+        let (mut distinct, types) = lower(
+            "module test; fn call(input: Buffer<UInt8>, output: Buffer<UInt8>, meta: Buffer<UInt8>, handle: UInt64, timeout: UInt32) -> UIntSize { postgres_connect_start_exact(input, timeout, output); postgres_query_poll_exact(handle, output, meta); return buffer_length(input) + buffer_length(output) + buffer_length(meta) }",
+        );
+        assert!(verify_mir(&distinct, &types).is_empty());
+        assert!(analyze_moves(&distinct).is_empty());
+        infer_lifetimes(&mut distinct);
+        assert!(analyze_borrows(&distinct, &types).is_empty());
+        for (builtin, arguments) in [
+            ("postgres_connect_start_exact", "data, timeout, data"),
+            ("postgres_query_poll_exact", "handle, data, data"),
+            (
+                "postgres_connect_start_exact",
+                "buffer_slice(data, 0usize, 1usize), timeout, buffer_slice_write(data, 0usize, 1usize)",
+            ),
+            (
+                "postgres_query_poll_exact",
+                "handle, buffer_slice_write(data, 0usize, 1usize), buffer_slice_write(data, 0usize, 1usize)",
+            ),
+        ] {
+            let (module, types) = lower(&format!(
+                "module test; fn call(data: Buffer<UInt8>, handle: UInt64, timeout: UInt32) {{ {builtin}({arguments}) }}",
+            ));
+            let errors = analyze_borrows(&module, &types);
+            assert!(
+                errors.iter().any(|error| error.code == "J0503"),
+                "{builtin}/{arguments}: {errors:?}"
+            );
+        }
+    }
+
+    type FilesystemBorrowCase = (
+        &'static str,
+        &'static [&'static str],
+        &'static [usize],
+        &'static [usize],
+    );
+
+    fn filesystem_borrow_cases() -> [FilesystemBorrowCase; 11] {
+        [
+            (
+                "filesystem_root_open_exact",
+                &["input", "identity", "output", "diagnostic"],
+                &[0, 1],
+                &[2, 3],
+            ),
+            (
+                "filesystem_upload_begin_exact",
+                &["handle", "input", "length", "output", "diagnostic"],
+                &[1],
+                &[3, 4],
+            ),
+            (
+                "filesystem_upload_write_exact",
+                &["handle", "input", "diagnostic"],
+                &[1],
+                &[2],
+            ),
+            (
+                "filesystem_upload_seal",
+                &["handle", "length", "diagnostic"],
+                &[],
+                &[2],
+            ),
+            (
+                "filesystem_upload_publish_exact",
+                &["handle", "input", "diagnostic"],
+                &[1],
+                &[2],
+            ),
+            (
+                "filesystem_upload_abort",
+                &["handle", "diagnostic"],
+                &[],
+                &[1],
+            ),
+            (
+                "filesystem_upload_close",
+                &["handle", "diagnostic"],
+                &[],
+                &[1],
+            ),
+            (
+                "filesystem_root_close",
+                &["handle", "diagnostic"],
+                &[],
+                &[1],
+            ),
+            (
+                "filesystem_read_open_exact",
+                &["handle", "input", "reader", "size", "diagnostic"],
+                &[1],
+                &[2, 3, 4],
+            ),
+            (
+                "filesystem_read_at_exact",
+                &["handle", "offset", "output", "count", "diagnostic"],
+                &[],
+                &[2, 3, 4],
+            ),
+            (
+                "filesystem_read_close",
+                &["handle", "diagnostic"],
+                &[],
+                &[1],
+            ),
+        ]
+    }
+
+    #[test]
+    fn filesystem_calls_preserve_storage_and_reject_aliases() {
+        for (builtin, parameters, reads, writes) in filesystem_borrow_cases() {
+            for storage in ["Buffer<UInt8>", "read Buffer<UInt8>", "write Buffer<UInt8>"] {
+                let declaration = parameters
+                    .iter()
+                    .enumerate()
+                    .map(|(index, parameter)| {
+                        let ty = if reads.contains(&index) {
+                            storage
+                        } else if writes.contains(&index) {
+                            "Buffer<UInt8>"
+                        } else {
+                            "UInt64"
+                        };
+                        format!("{parameter}: {ty}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let mut arguments = parameters.to_vec();
+                if reads.len() == 2 {
+                    arguments[reads[1]] = parameters[reads[0]];
+                }
+                let after = reads
+                    .iter()
+                    .chain(writes)
+                    .map(|index| format!("buffer_length({})", parameters[*index]))
+                    .collect::<Vec<_>>()
+                    .join(" + ");
+                let (mut module, types) = lower(&format!(
+                    "module test; fn call({declaration}) -> UIntSize {{ {builtin}({}); return {after} }}",
+                    arguments.join(", ")
+                ));
+                assert!(verify_mir(&module, &types).is_empty());
+                assert!(analyze_moves(&module).is_empty(), "{builtin}/{storage}");
+                infer_lifetimes(&mut module);
+                assert!(
+                    analyze_borrows(&module, &types).is_empty(),
+                    "{builtin}/{storage}: {:?}",
+                    analyze_borrows(&module, &types)
+                );
+            }
+            let declaration = parameters
+                .iter()
+                .enumerate()
+                .map(|(index, parameter)| {
+                    format!(
+                        "{parameter}: {}",
+                        if reads.contains(&index) || writes.contains(&index) {
+                            "Buffer<UInt8>"
+                        } else {
+                            "UInt64"
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let view_indices = reads.iter().chain(writes).copied().collect::<Vec<_>>();
+            for (position, left) in view_indices.iter().enumerate() {
+                for right in &view_indices[position + 1..] {
+                    if !writes.contains(left) && !writes.contains(right) {
+                        continue;
+                    }
+                    for windows in [false, true] {
+                        let arguments = parameters
+                            .iter()
+                            .enumerate()
+                            .map(|(index, parameter)| {
+                                if index != *left && index != *right {
+                                    return String::from(*parameter);
+                                }
+                                let source = parameters[*left];
+                                if windows {
+                                    let helper = if reads.contains(&index) {
+                                        "buffer_slice"
+                                    } else {
+                                        "buffer_slice_write"
+                                    };
+                                    format!("{helper}({source}, 0usize, 1usize)")
+                                } else {
+                                    String::from(source)
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let (module, types) = lower(&format!(
+                            "module test; fn call({declaration}) {{ {builtin}({arguments}) }}"
+                        ));
+                        let errors = analyze_borrows(&module, &types);
+                        assert!(
+                            errors.iter().any(|error| error.code == "J0503"),
+                            "{builtin}/{left}/{right}/{windows}: {errors:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn filesystem_calls_respect_all_view_loans_and_explicit_returns() {
+        for (builtin, parameters, reads, writes) in filesystem_borrow_cases() {
+            let declaration = parameters
+                .iter()
+                .enumerate()
+                .map(|(index, parameter)| {
+                    format!(
+                        "{parameter}: {}",
+                        if reads.contains(&index) || writes.contains(&index) {
+                            "Buffer<UInt8>"
+                        } else {
+                            "UInt64"
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let call = format!("{builtin}({})", parameters.join(", "));
+            for index in reads.iter().chain(writes) {
+                let capability = if reads.contains(index) {
+                    "write"
+                } else {
+                    "read"
+                };
+                let loan_use = if capability == "write" {
+                    "loan[0usize] = 0u8;"
+                } else {
+                    "print(buffer_length(loan));"
+                };
+                let source = format!(
+                    "module test; fn call({declaration}) {{ let loan: {capability} Buffer<UInt8> = {}; {call}; {loan_use} }}",
+                    parameters[*index]
+                );
+                let call_start = source.find(&call).expect("FS call");
+                let call_end = call_start + call.len();
+                let (module, types) = lower(&source);
+                let errors = analyze_borrows(&module, &types);
+                assert!(
+                    errors.iter().any(|error| error.code == "J0503"
+                        && error.span.start >= call_start
+                        && error.span.end <= call_end),
+                    "{builtin}/{index}/{capability}: {errors:?}"
+                );
+                let (mut ended, types) = lower(&format!(
+                    "module test; fn call({declaration}) {{ let loan: {capability} Buffer<UInt8> = {}; {loan_use} {call} }}",
+                    parameters[*index]
+                ));
+                infer_lifetimes(&mut ended);
+                assert!(
+                    analyze_borrows(&ended, &types).is_empty(),
+                    "{builtin}/{index}/ended: {:?}",
+                    analyze_borrows(&ended, &types)
+                );
+            }
+            let (module, types) = lower(&format!(
+                "module test; fn call({declaration}) -> Int32 {{ {call} }}"
+            ));
+            let errors = verify_mir(&module, &types);
+            assert!(
+                errors.iter().any(|error| error.code == "J0502"),
+                "{builtin}/return: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn postgres_calls_respect_active_loans_and_explicit_returns() {
+        // Both input reads and output writes must conflict with live loans.
+        for (capability, builtin, arguments) in [
+            (
+                "write",
+                "postgres_connect_start_exact",
+                "data, timeout, other",
+            ),
+            (
+                "write",
+                "postgres_query_start_exact",
+                "handle, data, other, timeout",
+            ),
+            (
+                "write",
+                "postgres_query_start_exact",
+                "handle, other, data, timeout",
+            ),
+            (
+                "read",
+                "postgres_connect_start_exact",
+                "other, timeout, data",
+            ),
+            ("read", "postgres_query_poll_exact", "handle, data, other"),
+            ("read", "postgres_query_poll_exact", "handle, other, data"),
+        ] {
+            // A nested read reborrow of a write loan is already rejected.
+            // Use the existing direct write form so only the PG access is tested.
+            let loan_use = if capability == "write" {
+                "loan[0usize] = 0u8;"
+            } else {
+                "print(buffer_length(loan));"
+            };
+            let call = format!("{builtin}({arguments})");
+            let source = format!(
+                "module test; fn call(data: Buffer<UInt8>, other: Buffer<UInt8>, handle: UInt64, timeout: UInt32) {{ let loan: {capability} Buffer<UInt8> = data; {call}; {loan_use} }}",
+            );
+            let call_start = source.find(&call).expect("PG call");
+            let call_end = call_start + call.len();
+            let (conflict, types) = lower(&source);
+            let errors = analyze_borrows(&conflict, &types);
+            assert!(
+                errors.iter().any(|error| {
+                    error.code == "J0503"
+                        && error.span.start >= call_start
+                        && error.span.end <= call_end
+                }),
+                "{builtin}/{capability}: {errors:?}"
+            );
+            let (mut ended, types) = lower(&format!(
+                "module test; fn call(data: Buffer<UInt8>, other: Buffer<UInt8>, handle: UInt64, timeout: UInt32) {{ let loan: {capability} Buffer<UInt8> = data; {loan_use} {call} }}",
+            ));
+            infer_lifetimes(&mut ended);
+            assert!(
+                analyze_borrows(&ended, &types).is_empty(),
+                "{builtin}/{capability}: {:?}",
+                analyze_borrows(&ended, &types)
+            );
+        }
+        for (builtin, arguments) in [
+            ("postgres_connect_start_exact", "input, timeout, output"),
+            ("postgres_connect_poll", "handle"),
+            (
+                "postgres_query_start_exact",
+                "handle, input, input, timeout",
+            ),
+            ("postgres_query_poll_exact", "handle, output, meta"),
+            ("postgres_transaction_start", "handle, action, timeout"),
+            ("postgres_connection_close", "handle"),
+        ] {
+            let (module, types) = lower(&format!(
+                "module test; fn call(input: read Slice<UInt8>, output: write Slice<UInt8>, meta: write Slice<UInt8>, handle: UInt64, timeout: UInt32, action: UInt8) -> Int32 {{ {builtin}({arguments}) }}",
+            ));
+            let errors = verify_mir(&module, &types);
+            assert!(
+                errors.iter().any(|error| error.code == "J0502"),
+                "{builtin}: {errors:?}"
+            );
+        }
     }
 
     #[test]

@@ -1383,17 +1383,25 @@ impl<'source> SyntaxParser<'source> {
     fn parse_call(&mut self, callee: ParsedExpression) -> ParsedExpression {
         let start = callee.span.start;
         self.advance();
-        let mut arguments = Vec::new();
         while !self.at_punctuation(Punctuation::RightParen) && !self.at(TokenKind::Eof) {
-            arguments.push(self.parse_expression(0));
+            self.parse_expression(0);
             if !self.eat_punctuation(Punctuation::Comma) {
                 break;
             }
         }
-        let end = self
-            .expect_punctuation(Punctuation::RightParen, "expected `)` after arguments")
-            .map_or_else(|| self.current_span().start, |token| token.span.end);
-        let _ = arguments;
+        let end = if self.at_punctuation(Punctuation::RightParen) {
+            self.advance().span.end
+        } else {
+            // The editor inserts the missing delimiter at the primary span.
+            let insertion = self.previous_end();
+            self.diagnostics.push(Diagnostic::error(
+                "J0104",
+                "expected `)` after arguments",
+                Span::empty(self.source.id(), insertion),
+                "required punctuation is missing",
+            ));
+            insertion
+        };
         let span = self.join_offsets(start, end);
         self.record_syntax(SyntaxKind::CallExpression, span);
         ParsedExpression::new(span)
@@ -2203,6 +2211,21 @@ fn create() {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn missing_call_parenthesis_points_after_last_argument_before_trivia() {
+        let source = "fn main() {\r\n    print(\"Hello, Jadren\"  // comment\r\n}";
+        let output = parse_text(source);
+        assert_eq!(output.diagnostics.len(), 1);
+        let diagnostic = &output.diagnostics[0];
+        assert_eq!(diagnostic.code, "J0104");
+        let offset = source.find("  //").unwrap();
+        assert_eq!(diagnostic.primary.span.start, offset);
+        assert_eq!(diagnostic.primary.span.end, offset);
+        let mut fixed = source.to_owned();
+        fixed.insert(offset, ')');
+        assert!(!parse_text(&fixed).has_errors());
     }
 
     #[test]

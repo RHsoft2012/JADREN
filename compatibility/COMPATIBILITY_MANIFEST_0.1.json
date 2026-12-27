@@ -16,13 +16,13 @@
     {
       "name": "hello-hir",
       "command": "emit hir examples/hello.jdn",
-      "sha256": "99083e1105b64af159fe206218e3bd5ccfa319417e0cdd26167ca7ebe7b008b6",
+      "sha256": "fa2d5aa851908669a078fe5897e9adef5d32c011823368f290ec1cb48b99822c",
       "bytes": 5477
     },
     {
       "name": "hello-mir",
       "command": "emit mir examples/hello.jdn",
-      "sha256": "dd9ee936bbd6d229595d28f556d43f518c46b71205353adbd54a160db033ed1e",
+      "sha256": "6751e85540d6581b3ee69fd7d3742e693b925bb95fde0ad63c9107938823e137",
       "bytes": 5761
     },
     {

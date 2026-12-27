@@ -1,5 +1,11 @@
 //! Initial command-line driver for the Jadren compiler.
 
+mod crypto_runtime;
+mod filesystem_runtime;
+mod password_runtime;
+mod postgres_runtime;
+mod scrypt_runtime;
+
 #[cfg(any(windows, test))]
 mod windows_subsystem;
 
@@ -6699,38 +6705,7 @@ fn doctor(arguments: &[OsString]) -> Result<(), String> {
 fn verify_llvm_toolchain() -> Result<PathBuf, String> {
     #[cfg(windows)]
     {
-        let prefix = env::var_os("JADREN_LLVM_PREFIX")
-            .map(PathBuf::from)
-            .unwrap_or_else(default_llvm_prefix);
-        for required in [
-            prefix.join("bin").join("clang.exe"),
-            prefix.join("bin").join("lld-link.exe"),
-            prefix.join("bin").join("llvm-dlltool.exe"),
-            prefix.join("bin").join("LLVM-C.dll"),
-            prefix.join("lib").join("LLVM-C.lib"),
-        ] {
-            if !required.is_file() {
-                return Err(format!(
-                    "LLVM {LLVM_VERSION} toolchain is incomplete at `{}`; run `scripts/bootstrap-llvm.ps1` or set JADREN_LLVM_PREFIX",
-                    prefix.display()
-                ));
-            }
-        }
-        let output = Command::new(prefix.join("bin").join("clang.exe"))
-            .arg("--version")
-            .output()
-            .map_err(|error| format!("failed to execute pinned clang: {error}"))?;
-        let version = String::from_utf8_lossy(&output.stdout);
-        if !output.status.success()
-            || !version.starts_with(&format!("clang version {LLVM_VERSION}"))
-        {
-            return Err(format!(
-                "expected LLVM {LLVM_VERSION} at `{}`, got `{}`",
-                prefix.display(),
-                version.lines().next().unwrap_or("no version output")
-            ));
-        }
-        Ok(prefix)
+        jadren_codegen_llvm::verify_windows_llvm_toolchain()
     }
 
     #[cfg(target_os = "linux")]
@@ -6812,17 +6787,6 @@ fn run_tool_output(path: &Path, arguments: &[&str]) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-}
-
-#[cfg(windows)]
-fn default_llvm_prefix() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .and_then(Path::parent)
-        .expect("CLI crate must be inside workspace/crates")
-        .join("Toolchains")
-        .join(format!("LLVM-{LLVM_VERSION}"))
 }
 
 fn check(arguments: &[OsString]) -> Result<(), String> {
@@ -8642,6 +8606,7 @@ fn build_host_executable(arguments: &ExecutableArguments) -> Result<PathBuf, Str
                 | "app_table_filter_text"
                 | "app_table_filter_text_if_revision"
                 | "app_table_filter_text_ex"
+                | "app_table_filter_text_ex_if_revision"
                 | "app_table_filter_text_ex_bytes"
                 | "app_table_filter_int"
                 | "app_table_filter_int_if_revision"
@@ -9398,6 +9363,36 @@ fn build_host_executable(arguments: &ExecutableArguments) -> Result<PathBuf, Str
             &output,
             !uses_file_runtime && !uses_windows_desktop_preview,
         )?);
+    }
+    if modules
+        .iter()
+        .any(|module| crypto_runtime::requires_runtime(module))
+    {
+        link_inputs.extend(crypto_runtime::build(&output)?);
+    }
+    if modules
+        .iter()
+        .any(|module| password_runtime::requires_runtime(module))
+    {
+        link_inputs.extend(password_runtime::build(&output)?);
+    }
+    if modules
+        .iter()
+        .any(|module| scrypt_runtime::requires_runtime(module))
+    {
+        link_inputs.extend(scrypt_runtime::build(&output)?);
+    }
+    if modules
+        .iter()
+        .any(|module| filesystem_runtime::requires_runtime(module))
+    {
+        link_inputs.extend(filesystem_runtime::build(&output)?);
+    }
+    if modules
+        .iter()
+        .any(|module| postgres_runtime::requires_runtime(module))
+    {
+        link_inputs.extend(postgres_runtime::build(&output)?);
     }
     if uses_file_runtime {
         link_inputs.extend(build_windows_file_runtime(
@@ -12611,7 +12606,20 @@ typedef struct JadrenAddrInfo {
     void *address;
     struct JadrenAddrInfo *next;
 } JadrenAddrInfo;
-extern int WSAStartup(unsigned short version, unsigned char *data);
+/* Win64 WSADATA layout from the Windows SDK. The previous 400-byte scratch
+ * array was smaller than the 408-byte ABI object WSAStartup may write. */
+typedef struct JadrenWsaData {
+    unsigned short version;
+    unsigned short high_version;
+    unsigned short max_sockets;
+    unsigned short max_udp_datagram;
+    char *vendor_info;
+    char description[257];
+    char system_status[129];
+} JadrenWsaData;
+_Static_assert(sizeof(JadrenWsaData) == 408, "Win64 WSADATA size");
+_Static_assert(__alignof(JadrenWsaData) == 8, "Win64 WSADATA alignment");
+extern int WSAStartup(unsigned short version, JadrenWsaData *data);
 extern int WSACleanup(void);
 extern int WSAGetLastError(void);
 extern int getaddrinfo(const char *node, const char *service,
@@ -12875,6 +12883,7 @@ extern int SetFilePointerEx(HANDLE handle, JadrenLargeInteger distance,
                             JadrenLargeInteger *new_position, DWORD move_method);
 extern int WriteFile(HANDLE handle, const void *buffer, DWORD length,
                      DWORD *written_count, void *overlapped);
+extern HANDLE GetStdHandle(DWORD stream);
 extern int GetFileSizeEx(HANDLE handle, JadrenLargeInteger *size);
 extern DWORD GetFileAttributesW(LPCWSTR filename);
 extern DWORD GetFullPathNameW(LPCWSTR filename, DWORD buffer_length,
@@ -13391,9 +13400,48 @@ static int jadren_net_parse_ipv4(const char *host_data,
     return 1;
 }
 
+/* Capture the error before closesocket/WriteFile can overwrite it. Diagnostics
+ * stay local, bounded and allocation-free; no request or credential is logged. */
+static void jadren_net_listener_error(const char *operation, unsigned int code,
+                                      unsigned short port) {
+    char message[192];
+    char digits[10];
+    const char *parts[5] = {"jadren listener: operation=", operation,
+                            " domain=Winsock system_code=", 0, " port="};
+    unsigned int length = 0, index, part, count;
+    DWORD written;
+    HANDLE stream = GetStdHandle((DWORD)-12);
+    for (part = 0; part < 5; part += 1) {
+        if (part == 3) {
+            count = 0;
+            do { digits[count++] = (char)('0' + code % 10U); code /= 10U; } while (code);
+            while (count) message[length++] = digits[--count];
+        } else {
+            for (index = 0; parts[part][index] && length < 160; index += 1)
+                message[length++] = parts[part][index];
+        }
+    }
+    count = 0;
+    do { digits[count++] = (char)('0' + port % 10U); port /= 10U; } while (port);
+    while (count) message[length++] = digits[--count];
+    message[length++] = '\n';
+    index = 0;
+    while (index < length) {
+        if (!WriteFile(stream, message + index, length - index, &written, 0) || !written)
+            break;
+        index += written;
+    }
+}
+
 static int jadren_net_startup(void) {
-    unsigned char startup_data[400];
-    if (!jadren_net_started && WSAStartup(0x0202U, startup_data) == 0) {
+    JadrenWsaData startup_data;
+    if (!jadren_net_started) {
+        int status = WSAStartup(0x0202U, &startup_data);
+        if (status != 0) {
+            /* WSAStartup returns its error directly, not via WSAGetLastError. */
+            jadren_net_listener_error("WSAStartup", (unsigned int)status, 0);
+            return 0;
+        }
         jadren_net_started = 1;
     }
     return jadren_net_started;
@@ -13520,14 +13568,23 @@ unsigned __int64 net_tcp_listen(unsigned short port) {
     }
     socket_handle = socket(2, 1, 6);
     if (socket_handle == (JadrenSocket)-1) {
+        jadren_net_listener_error("socket", (unsigned int)WSAGetLastError(), port);
         return 0;
     }
     jadren_net_loopback_address(&address, port);
     /* Keep a bounded queue for reverse-proxy bursts while the Jadren accept
      * loop services one connection at a time.  This is an OS backlog only;
      * it does not change the application-level request limit. */
-    if (bind(socket_handle, &address, 16) != 0 || listen(socket_handle, 128) != 0) {
+    if (bind(socket_handle, &address, 16) != 0) {
+        unsigned int error = (unsigned int)WSAGetLastError();
         closesocket(socket_handle);
+        jadren_net_listener_error("bind", error, port);
+        return 0;
+    }
+    if (listen(socket_handle, 128) != 0) {
+        unsigned int error = (unsigned int)WSAGetLastError();
+        closesocket(socket_handle);
+        jadren_net_listener_error("listen", error, port);
         return 0;
     }
     jadren_net_socket_count += 1;
@@ -13541,12 +13598,16 @@ unsigned __int64 net_tcp_listen_on(const char *address_data,
     unsigned char parsed_address[4];
     JadrenSocket socket_handle;
     unsigned int index;
-    if (!jadren_net_startup() ||
-        !jadren_net_parse_ipv4(address_data, address_length, parsed_address)) {
+    if (jadren_net_parse_ipv4(address_data, address_length, parsed_address) != 1) {
+        jadren_net_listener_error("parse_ipv4", 10022U, port);
+        return 0;
+    }
+    if (!jadren_net_startup()) {
         return 0;
     }
     socket_handle = socket(2, 1, 6);
     if (socket_handle == (JadrenSocket)-1) {
+        jadren_net_listener_error("socket", (unsigned int)WSAGetLastError(), port);
         return 0;
     }
     address.family = 2;
@@ -13558,8 +13619,16 @@ unsigned __int64 net_tcp_listen_on(const char *address_data,
     for (index = 0; index < 8; index += 1) {
         address.zero[index] = 0;
     }
-    if (bind(socket_handle, &address, 16) != 0 || listen(socket_handle, 128) != 0) {
+    if (bind(socket_handle, &address, 16) != 0) {
+        unsigned int error = (unsigned int)WSAGetLastError();
         closesocket(socket_handle);
+        jadren_net_listener_error("bind", error, port);
+        return 0;
+    }
+    if (listen(socket_handle, 128) != 0) {
+        unsigned int error = (unsigned int)WSAGetLastError();
+        closesocket(socket_handle);
+        jadren_net_listener_error("listen", error, port);
         return 0;
     }
     jadren_net_socket_count += 1;
@@ -13571,6 +13640,7 @@ unsigned __int64 net_tcp_listen_on_prefix(const char *address_data,
                                           unsigned __int64 address_length,
                                           unsigned short port) {
     if (address_length > address_capacity) {
+        jadren_net_listener_error("address_prefix", 10022U, port);
         return 0;
     }
     return net_tcp_listen_on(address_data, address_length, port);
@@ -13671,12 +13741,19 @@ int net_socket_set_timeout(unsigned __int64 socket_token,
                       SO_SNDTIMEO, (const char *)&timeout, sizeof(timeout)) == 0;
 }
 
+static void jadren_reactor_forget_socket(unsigned __int64 socket_handle);
+
 int net_socket_close(unsigned __int64 socket_token) {
     int result;
+    JadrenSocket socket_handle;
     if (socket_token == 0) {
         return 0;
     }
-    result = closesocket((JadrenSocket)(socket_token - 1ULL)) == 0;
+    socket_handle = (JadrenSocket)(socket_token - 1ULL);
+    result = closesocket(socket_handle) == 0;
+    if (result) {
+        jadren_reactor_forget_socket((unsigned __int64)socket_handle);
+    }
     if (result && jadren_net_socket_count > 0) {
         jadren_net_socket_count -= 1;
         jadren_net_maybe_cleanup();
@@ -13750,6 +13827,41 @@ typedef struct JadrenReactor {
 } JadrenReactor;
 
 static JadrenReactor jadren_reactors[JADREN_REACTOR_CAPACITY];
+
+/* Drop closed handles from the cache before Windows can reuse their values. */
+static void jadren_reactor_forget_socket(unsigned __int64 socket_handle) {
+    unsigned int reactor_index;
+    for (reactor_index = 0; reactor_index < JADREN_REACTOR_CAPACITY;
+         reactor_index += 1) {
+        JadrenReactor *reactor = &jadren_reactors[reactor_index];
+        unsigned int watch_index;
+        unsigned int associated_index = 0;
+        if (!reactor->active) continue;
+        for (watch_index = 0; watch_index < reactor->max_watches;
+             watch_index += 1) {
+            JadrenReactorWatch *watch = &reactor->watches[watch_index];
+            if (watch->active && watch->socket_token != 0 &&
+                watch->socket_token - 1ULL == socket_handle) {
+                watch->active = 0;
+            }
+        }
+        while (associated_index < reactor->associated_socket_count) {
+            if (reactor->associated_sockets[associated_index] ==
+                (JadrenSocket)socket_handle) {
+                unsigned int move_index;
+                for (move_index = associated_index + 1;
+                     move_index < reactor->associated_socket_count;
+                     move_index += 1) {
+                    reactor->associated_sockets[move_index - 1] =
+                        reactor->associated_sockets[move_index];
+                }
+                reactor->associated_socket_count -= 1;
+            } else {
+                associated_index += 1;
+            }
+        }
+    }
+}
 
 static JadrenReactor *jadren_reactor_find(unsigned __int64 token) {
     if (token == 0 || token > JADREN_REACTOR_CAPACITY) return 0;
@@ -31215,7 +31327,7 @@ int file_write_atomic_durable(const char *temporary_path_data,
     return directory_flush(directory_path_data, directory_path_length);
 }
 "#;
-    const KERNEL32_DEF: &str = "LIBRARY kernel32.dll\nEXPORTS\nCancelIoEx\nCloseHandle\nCopyFileW\nCreateDirectoryW\nCreateFileW\nCreateIoCompletionPort\nCreateProcessW\nDeleteFileW\nExitProcess\nFindClose\nFindFirstFileW\nFindNextFileW\nFlushFileBuffers\nGetCommandLineW\nGetExitCodeProcess\nGetFileAttributesW\nGetFileSizeEx\nGetFullPathNameW\nGetLastError\nGetModuleFileNameW\nGetProcessHeap\nGetQueuedCompletionStatus\nGetSystemTimeAsFileTime\nGetTickCount64\nHeapAlloc\nHeapFree\nHeapReAlloc\nMoveFileExW\nMultiByteToWideChar\nQueryPerformanceCounter\nQueryPerformanceFrequency\nReadFile\nRemoveDirectoryW\nSetFilePointerEx\nSleep\nTerminateProcess\nWaitForSingleObject\nWideCharToMultiByte\nWriteFile\n";
+    const KERNEL32_DEF: &str = "LIBRARY kernel32.dll\nEXPORTS\nCancelIoEx\nCloseHandle\nCopyFileW\nCreateDirectoryW\nCreateFileW\nCreateIoCompletionPort\nCreateProcessW\nDeleteFileW\nExitProcess\nFindClose\nFindFirstFileW\nFindNextFileW\nFlushFileBuffers\nGetCommandLineW\nGetExitCodeProcess\nGetFileAttributesW\nGetFileSizeEx\nGetFullPathNameW\nGetLastError\nGetStdHandle\nGetModuleFileNameW\nGetProcessHeap\nGetQueuedCompletionStatus\nGetSystemTimeAsFileTime\nGetTickCount64\nHeapAlloc\nHeapFree\nHeapReAlloc\nMoveFileExW\nMultiByteToWideChar\nQueryPerformanceCounter\nQueryPerformanceFrequency\nReadFile\nRemoveDirectoryW\nSetFilePointerEx\nSleep\nTerminateProcess\nWaitForSingleObject\nWideCharToMultiByte\nWriteFile\n";
     const WS2_32_DEF: &str = "LIBRARY ws2_32.dll\nEXPORTS\nWSAConnect\nWSACleanup\nWSAGetLastError\nWSAIoctl\nWSARecv\nWSASend\nWSAStartup\naccept\nbind\nclosesocket\nconnect\nfreeaddrinfo\ngetaddrinfo\ngetsockopt\nioctlsocket\nlisten\nrecv\nselect\nsend\nsetsockopt\nsocket\n";
     let stem = output.with_extension("");
     let source_path = stem.with_extension("file.c");
@@ -31783,6 +31895,7 @@ fn build_host_executable(arguments: &ExecutableArguments) -> Result<PathBuf, Str
                 | "app_table_filter_text"
                 | "app_table_filter_text_if_revision"
                 | "app_table_filter_text_ex"
+                | "app_table_filter_text_ex_if_revision"
                 | "app_table_filter_text_ex_bytes"
                 | "app_table_filter_int"
                 | "app_table_filter_int_if_revision"
@@ -32291,6 +32404,36 @@ fn build_host_executable(arguments: &ExecutableArguments) -> Result<PathBuf, Str
         .any(|unit| module_uses_memory_runtime(&unit.jir));
     if uses_memory_runtime {
         link_inputs.push(build_linux_region_runtime(&output, !uses_file_runtime)?);
+    }
+    if modules
+        .iter()
+        .any(|module| crypto_runtime::requires_runtime(module))
+    {
+        link_inputs.extend(crypto_runtime::build(&output)?);
+    }
+    if modules
+        .iter()
+        .any(|module| password_runtime::requires_runtime(module))
+    {
+        link_inputs.extend(password_runtime::build(&output)?);
+    }
+    if modules
+        .iter()
+        .any(|module| scrypt_runtime::requires_runtime(module))
+    {
+        link_inputs.extend(scrypt_runtime::build(&output)?);
+    }
+    if modules
+        .iter()
+        .any(|module| filesystem_runtime::requires_runtime(module))
+    {
+        link_inputs.extend(filesystem_runtime::build(&output)?);
+    }
+    if modules
+        .iter()
+        .any(|module| postgres_runtime::requires_runtime(module))
+    {
+        link_inputs.extend(postgres_runtime::build(&output)?);
     }
     let uses_tls_runtime = all_functions.iter().any(|function| {
         matches!(
@@ -35968,21 +36111,45 @@ uint64_t net_tcp_connect_dns(const unsigned char *host_data,
     return 0;
 }
 
+/* errno must be captured before close or diagnostic I/O changes it. */
+static void net_listener_error(const char *operation, int code, uint16_t port) {
+    char message[192];
+    int length = snprintf(message, sizeof(message),
+                          "jadren listener: operation=%s domain=errno system_code=%d port=%u\n",
+                          operation, code, (unsigned int)port);
+    size_t offset = 0;
+    if (length < 0 || (size_t)length >= sizeof(message)) return;
+    while (offset < (size_t)length) {
+        ssize_t written = write(STDERR_FILENO, message + offset, (size_t)length - offset);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) break;
+        offset += (size_t)written;
+    }
+}
+
 uint64_t net_tcp_listen(uint16_t port) {
-    struct sockaddr_in address;
+    struct sockaddr_in address = {0};
     int descriptor;
     int reuse = 1;
     descriptor = socket(AF_INET, SOCK_STREAM, 0);
     if (descriptor < 0) {
+        net_listener_error("socket", errno, port);
         return 0;
     }
     (void)setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
     address.sin_addr.s_addr = htonl(0x7F000001U);
-    if (bind(descriptor, (const struct sockaddr *)&address, sizeof(address)) != 0 ||
-        listen(descriptor, 128) != 0) {
+    if (bind(descriptor, (const struct sockaddr *)&address, sizeof(address)) != 0) {
+        int error = errno;
         close(descriptor);
+        net_listener_error("bind", error, port);
+        return 0;
+    }
+    if (listen(descriptor, 128) != 0) {
+        int error = errno;
+        close(descriptor);
+        net_listener_error("listen", error, port);
         return 0;
     }
     return net_socket_token(descriptor);
@@ -35990,22 +36157,31 @@ uint64_t net_tcp_listen(uint16_t port) {
 
 uint64_t net_tcp_listen_on(const unsigned char *address_data,
                            uint64_t address_length, uint16_t port) {
-    struct sockaddr_in address;
+    struct sockaddr_in address = {0};
     int descriptor;
     int reuse = 1;
     if (!net_parse_host(address_data, address_length, &address)) {
+        net_listener_error("parse_ipv4", EINVAL, port);
         return 0;
     }
     descriptor = socket(AF_INET, SOCK_STREAM, 0);
     if (descriptor < 0) {
+        net_listener_error("socket", errno, port);
         return 0;
     }
     (void)setsockopt(descriptor, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
     address.sin_family = AF_INET;
     address.sin_port = htons(port);
-    if (bind(descriptor, (const struct sockaddr *)&address, sizeof(address)) != 0 ||
-        listen(descriptor, 128) != 0) {
+    if (bind(descriptor, (const struct sockaddr *)&address, sizeof(address)) != 0) {
+        int error = errno;
         close(descriptor);
+        net_listener_error("bind", error, port);
+        return 0;
+    }
+    if (listen(descriptor, 128) != 0) {
+        int error = errno;
+        close(descriptor);
+        net_listener_error("listen", error, port);
         return 0;
     }
     return net_socket_token(descriptor);
@@ -36016,6 +36192,7 @@ uint64_t net_tcp_listen_on_prefix(const unsigned char *address_data,
                                   uint64_t address_length,
                                   uint16_t port) {
     if (address_length > address_capacity) {
+        net_listener_error("address_prefix", EINVAL, port);
         return 0;
     }
     return net_tcp_listen_on(address_data, address_length, port);
@@ -52291,7 +52468,7 @@ fn checked_jir_and_sources_for_target(
     let text = read_utf8(path)?;
     let config = CompilerConfig {
         profile,
-        target,
+        target: target.clone(),
         ..CompilerConfig::default()
     };
     let mut session = CompilerSession::new(config);
@@ -52321,6 +52498,11 @@ fn checked_jir_and_sources_for_target(
     let mir = artifacts
         .mir
         .ok_or_else(|| format!("verified MIR was not produced for `{}`", path.display()))?;
+    crypto_runtime::validate_target(&jir, target.as_str())?;
+    password_runtime::validate_target(&jir, target.as_str())?;
+    scrypt_runtime::validate_target(&jir, target.as_str())?;
+    filesystem_runtime::validate_target(&jir, target.as_str())?;
+    postgres_runtime::validate_target(&jir, target.as_str())?;
     Ok((jir, mir, session.into_sources()))
 }
 
@@ -52353,7 +52535,7 @@ fn checked_build_sources_for_target(
 
     let config = CompilerConfig {
         profile,
-        target,
+        target: target.clone(),
         ..CompilerConfig::default()
     };
     let mut session = CompilerSession::new(config);
@@ -52419,7 +52601,8 @@ fn checked_build_sources_for_target(
             DiagnosticFormat::Text,
         );
         if output.has_errors() && !deferred_generic_errors {
-            return Err(format!("compiler check failed for `{}`", file.display()));
+            // Source diagnostics have already been rendered, just as in check.
+            std::process::exit(1);
         }
         let artifacts = output.artifacts.ok_or_else(|| {
             format!(
@@ -52482,6 +52665,11 @@ fn checked_build_sources_for_target(
     materialize_package_generics(&mut units)?;
     entry_indices.clear();
     for (index, unit) in units.iter().enumerate() {
+        crypto_runtime::validate_target(&unit.jir, target.as_str())?;
+        password_runtime::validate_target(&unit.jir, target.as_str())?;
+        scrypt_runtime::validate_target(&unit.jir, target.as_str())?;
+        filesystem_runtime::validate_target(&unit.jir, target.as_str())?;
+        postgres_runtime::validate_target(&unit.jir, target.as_str())?;
         if unit.jir.functions.iter().any(|function| {
             function.name == "main" && function.linkage != jadren_jir::Linkage::Import
         }) {

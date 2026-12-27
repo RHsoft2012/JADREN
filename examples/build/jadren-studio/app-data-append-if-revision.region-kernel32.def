@@ -1,7 +1,0 @@
-LIBRARY kernel32.dll
-EXPORTS
-ExitProcess
-GetProcessHeap
-HeapAlloc
-HeapReAlloc
-HeapFree

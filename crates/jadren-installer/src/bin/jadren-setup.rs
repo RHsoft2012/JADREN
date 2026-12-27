@@ -176,16 +176,20 @@ fn main() -> Result<(), Box<dyn Error>> {
     let temp_name = format!("jadren-setup-{}.zip", std::process::id());
     let archive_path = env::temp_dir().join(temp_name);
     fs::write(&archive_path, ARCHIVE)?;
+    // A caller such as pwsh can pass a PSModulePath containing an Archive
+    // module built for newer .NET APIs than Windows PowerShell 5.1 provides.
     let command = format!(
-        "$ErrorActionPreference='Stop'; Expand-Archive -LiteralPath {} -DestinationPath {} -Force",
+        "$ErrorActionPreference='Stop'; \
+         Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Archive/Microsoft.PowerShell.Archive.psd1') -Force; \
+         Microsoft.PowerShell.Archive\\Expand-Archive -LiteralPath {} -DestinationPath {} -Force",
         quote_powershell(&archive_path),
         quote_powershell(&install_root),
     );
     let status = Command::new("powershell.exe")
+        .env_remove("PSModulePath")
         .args([
             "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
+            "-NonInteractive",
             "-Command",
             command.as_str(),
         ])
@@ -193,7 +197,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let _ = fs::remove_file(&archive_path);
     if !status.success() {
         return Err(format!(
-            "Could not update {}. Close programs using the Jadren installation (especially VS Code/Jadren LSP) and retry. Expand-Archive failed with status {status}",
+            "Could not extract the Jadren package to {}. Windows PowerShell exited with {status}. See the archive error above.",
             install_root.display()
         )
         .into());
@@ -223,7 +227,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     fs::write(
         &marker,
         format!(
-            "Jadren Windows public preview\r\nVersion: {}\r\nUnsigned preview installer.\r\n",
+            "Jadren Windows public preview\r\nVersion: {}\r\n",
             release_label(),
         ),
     )?;

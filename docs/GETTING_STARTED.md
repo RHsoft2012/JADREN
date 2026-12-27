@@ -1,21 +1,85 @@
 # Getting started
 
-This guide uses the compiler from the public source repository. The repository
-is currently the 0.1.3-preview.13 public preview: it provides source, examples,
-editor support, and the Unity preview packages under `unity/`. Public preview
-downloads are manifest-verified `signed-local` artifacts, not trusted
-Authenticode releases. Local Windows developer copies may be self-signed as
-`Roman Hladky, C=SK`; other machines will normally show an untrusted or
-unknown publisher until a public CA certificate and timestamp are used.
-The preview installer updates the user PATH; installation may require
-administrator confirmation. The Downloads page provides a versioned Unity Integration
-Bundle; local packages and native plugins must match the same release line.
+Start with the **0.1.3-preview.14 Windows x64** portable ZIP or installer from
+[Downloads](https://jadren.rhsoft.eu/downloads.html) or
+[GitHub Releases](https://github.com/RHsoft2012/JADREN/releases/tag/v0.1.3-preview.14).
+GitHub's automatic source archives require a [source build](#build-the-compiler).
+The Unity Integration Bundle and Linux packages have separate downloads.
 
-## Requirements
+## Verify the Windows download
+
+Download `SHA256SUMS.txt` and the matching `.signature.json` alongside the
+ZIP or installer. From PowerShell in that folder, run the command for your file.
+
+```powershell
+Get-FileHash .\jadren-0.1.3-preview.14-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\Jadren-Setup-0.1.3-preview.14.exe -Algorithm SHA256
+```
+
+Compare the full hash with the matching line in the
+[official checksum list](https://jadren.rhsoft.eu/manifests/0.1.3-preview.14/SHA256SUMS.txt).
+Stop if it differs. A checksum alone cannot authenticate a publisher.
+The installer and Jadren executables carry Authenticode signatures.
+The ZIP and installer also have detached owner signatures. The owner uses a
+self-signed certificate for `Roman Hladky, C=SK` without a timestamp.
+Windows may report an untrusted root. Keep Windows security protections enabled.
+
+To inspect the signing certificate, open the installer's **Properties**,
+choose **Digital Signatures**, select the owner and open **Details**.
+The signing certificate's SHA-256 fingerprint is
+`EB496CEE19E7996D32B536EBE123E02E4CA2264B82F9439283C3CF96B7C38D72`.
+For the ZIP, inspect the extracted `bin\jadren.exe` before running it.
+Stop if the file content has changed or the signing certificate differs.
+
+The installer can update your user PATH. Open a new PowerShell window after
+installation and use `Get-Command jadren -All` to check which executable runs.
+The ZIP works directly from the extracted folder.
+
+## Windows x64 portable ZIP
+
+Extract the entire ZIP. Keep `bin\LLVM-C.dll` beside `jadren.exe`.
+If Windows reports a missing `VCRUNTIME140.dll`, install the
+[Microsoft Visual C++ v14 Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170).
+
+### Check the example
+
+Open PowerShell in the extracted folder containing `bin` and `examples`.
+An unqualified `jadren` can select an older installation on PATH.
+Use the explicit path for the ZIP.
+
+```powershell
+.\bin\jadren.exe version
+.\bin\jadren.exe check .\examples\hello.jdn
+```
+
+For the 0.1.3 preview, expect `jadren 0.1.3` and a `checked` line with
+`14 syntax tokens` and `1 top-level items`. This check requires no separate
+LLVM installation. It validates the source without running the program.
+
+### Build and run
+
+Install `LLVM-22.1.8-win64.exe` from the
+[official LLVM 22.1.8 release](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8).
+Set the installation folder for this PowerShell session. Adjust the path if
+you selected a different location. Its `bin` folder must contain `clang.exe`,
+`lld-link.exe` and `llvm-dlltool.exe`.
+
+```powershell
+$env:JADREN_LLVM_PREFIX = "$env:ProgramFiles\LLVM"
+.\bin\jadren.exe doctor
+.\bin\jadren.exe build .\examples\hello.jdn --profile release -o .\hello.exe
+.\hello.exe
+.\bin\jadren.exe run .\examples\hello.jdn --profile release -o .\run.exe
+```
+
+Check that `doctor` reports LLVM 22.1.8 at the selected location.
+Both `.\hello.exe` and `run` should print `Hello, Jadren`.
+
+## Requirements for building from source
 
 - Windows or Linux x86-64 for native CLI development;
 - Rust 1.97.0, selected by `rust-toolchain.toml`;
-- LLVM 22.1.x for native LLVM code generation;
+- LLVM 22.1.8 for native LLVM code generation;
 - PowerShell 7 is recommended on Windows; Docker Desktop is optional for a
   repeatable Linux validation environment.
 
@@ -1021,7 +1085,7 @@ cargo run -p jadren-cli -- emit jir hello.jdn
 ## Important limitations
 
 - The language specification is still a draft.
-- A trusted public Authenticode installer and release artifacts are not yet available; local developer signing is documented separately.
+- The Windows preview uses a self-signed certificate without public CA trust.
 - Native `build` and `run` currently target Windows and Linux x86-64.
 - Target support differs by platform and workload.
 - GPU and mobile targets require their own execution validation.

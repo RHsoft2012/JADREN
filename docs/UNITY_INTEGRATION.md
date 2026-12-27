@@ -149,11 +149,11 @@ installation manifest. Copy the four directories from `packages/` into a
 Unity project's `Packages/` directory, or add them one at a time as local UPM
 packages. The archive SHA-256 is listed in the release catalog.
 
-The bundle is an unsigned development preview. Asset Store review, signing,
-stable compatibility and production support are separate gates. The complete
-development source is also published in this repository under `unity/`, so the
-package source, native preview plugins and samples can be inspected or used as
-local UPM packages without waiting for an Asset Store submission.
+Use the [versioned download](https://jadren.rhsoft.eu/downloads.html) for
+the packages, samples and matching native plugins. GitHub source archives
+contain the integration guides. The standalone Windows compiler update
+leaves the preview.13 Unity bundle unchanged. Asset Store review and stable
+production support remain separate milestones.
 
 ## Performance guidance
 

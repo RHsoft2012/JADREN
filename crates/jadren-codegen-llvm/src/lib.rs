@@ -13,6 +13,8 @@ mod types;
 
 #[cfg(any(windows, target_os = "linux"))]
 pub use debug::{DebugInfoConfig, DebugInfoError, DebugLocal};
+#[cfg(windows)]
+pub use link::verify_windows_llvm_toolchain;
 #[cfg(any(windows, target_os = "linux"))]
 pub use link::{
     LinkError, LinuxLinkOptions, WindowsLinkOptions, WindowsSubsystem,

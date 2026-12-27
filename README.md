@@ -4,12 +4,58 @@ Jadren is an experimental systems and compute programming language focused on
 safe native performance, predictable memory behaviour, data-parallel workloads,
 and practical Unity integration.
 
-The current implementation is the **0.1.3-preview.13 public preview**. It is
-suitable for evaluation, local experiments, and integration testing. It is not
-yet a stable language or a production-supported release. Public preview
-artifacts remain manifest-verified `signed-local` downloads and are not trusted
-Authenticode releases; local Windows developer copies may use the documented
-self-signed identity `Roman Hladky, C=SK`.
+**Windows x64 0.1.3-preview.14** is available as a portable ZIP and an
+installer. Get the signed packages, SHA-256 checksums and detached signatures
+from [Downloads](https://jadren.rhsoft.eu/downloads.html) or
+[GitHub Releases](https://github.com/RHsoft2012/JADREN/releases/tag/v0.1.3-preview.14).
+
+This is an experimental compiler for evaluation and integration testing.
+The Windows update improves diagnostics for unknown calls and missing
+parentheses, LLVM discovery and the installer. The other downloads,
+including Linux and the Unity Integration Bundle, remain on `0.1.3-preview.13`.
+
+## Windows x64 portable ZIP
+
+Extract the entire ZIP. Keep `bin\LLVM-C.dll` beside `jadren.exe`.
+Jadren uses a self-signed certificate for `Roman Hladky, C=SK` without a
+timestamp. Windows may show an unknown publisher. [Check the download](docs/GETTING_STARTED.md#verify-the-windows-download)
+before running it and keep Windows security protections enabled.
+If Windows reports a missing `VCRUNTIME140.dll`, install the
+[Microsoft Visual C++ v14 Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170).
+
+### Check the example
+
+Open PowerShell in the extracted folder containing `bin` and `examples`.
+An unqualified `jadren` can select an older installation on PATH.
+Use the explicit path for the ZIP.
+
+```powershell
+.\bin\jadren.exe version
+.\bin\jadren.exe check .\examples\hello.jdn
+```
+
+For the 0.1.3 preview, expect `jadren 0.1.3` and a `checked` line with
+`14 syntax tokens` and `1 top-level items`. This check requires no separate
+LLVM installation. It validates the source without running the program.
+
+### Build and run
+
+Install `LLVM-22.1.8-win64.exe` from the
+[official LLVM 22.1.8 release](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8).
+Set the installation folder for this PowerShell session. Adjust the path if
+you selected a different location. Its `bin` folder must contain `clang.exe`,
+`lld-link.exe` and `llvm-dlltool.exe`.
+
+```powershell
+$env:JADREN_LLVM_PREFIX = "$env:ProgramFiles\LLVM"
+.\bin\jadren.exe doctor
+.\bin\jadren.exe build .\examples\hello.jdn --profile release -o .\hello.exe
+.\hello.exe
+.\bin\jadren.exe run .\examples\hello.jdn --profile release -o .\run.exe
+```
+
+Check that `doctor` reports LLVM 22.1.8 at the selected location.
+Both `.\hello.exe` and `run` should print `Hello, Jadren`.
 
 ## What Jadren is for
 
@@ -84,20 +130,18 @@ build and launch command.
 - [Unity project guide](docs/UNITY_PROJECT_GUIDE.md) — scene setup and testing;
 - [Jadren Animation System](docs/ANIMATION_SYSTEM.md) — bounded animation path;
 - [VS Code extension](docs/VSCODE_EXTENSION.md) — editor support;
-- [Getting started](docs/GETTING_STARTED.md#important-limitations) — installation, native build, and current signing status;
+- [Versioning](docs/VERSIONING.md) — release lines and compatibility.
 - [Public roadmap](docs/ROADMAP.md) — user-facing next steps;
 - [Security](SECURITY.md) — responsible reporting;
 - [Contributing](CONTRIBUTING.md) — changes and development expectations.
 
 ## Unity distribution
 
-The development repository publishes the Unity packages, native preview
-plugins, samples, and package documentation under `unity/`. The Downloads page
-provides the same files as a versioned Unity Integration Bundle for convenient
-installation. Asset Store review, signing, stable compatibility and production
-support remain separate gates. Always use a package and documentation set from
-the same Jadren release line; do not mix binaries from an older `Jadren_win`
-build with a newer Unity package.
+Get the versioned **Unity Integration Bundle** from
+[Downloads](https://jadren.rhsoft.eu/downloads.html). The public source
+repository contains the [integration guide](docs/UNITY_INTEGRATION.md).
+Keep the packages, native plugins, samples and documentation from the
+same bundle together. Preview.14 leaves that bundle unchanged.
 
 ## Current scope
 

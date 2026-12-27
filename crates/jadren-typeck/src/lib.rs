@@ -2548,15 +2548,32 @@ impl<'a> Checker<'a> {
             .map(|argument| self.infer_expression(argument, return_type))
             .collect();
 
-        let builtin_name = if let Expression::Name(name) = callee {
-            self.reference_symbol(name.span, Namespace::Value)
-                .filter(|symbol| symbol.origin == SymbolOrigin::Builtin)
-                .map(|symbol| symbol.name.clone())
-        } else {
-            None
-        };
-        if let Some(name) = builtin_name {
-            return self.infer_builtin_call(&name, arguments, &argument_types, span, return_type);
+        // Constructors have already been handled. An unbound direct call
+        // cannot be resolved by inferring the type of its result.
+        if let Expression::Name(name) = callee {
+            let Some(symbol) = self.reference_symbol(name.span, Namespace::Value) else {
+                let mut diagnostic = Diagnostic::error(
+                    "J0322",
+                    format!("unknown function `{}`", name.text),
+                    name.span,
+                    "no function with this name is in scope",
+                );
+                if let Some(candidate) = function_suggestion(self.resolution, name) {
+                    diagnostic = diagnostic.with_help(format!("did you mean `{candidate}`?"));
+                }
+                self.diagnostics.push(diagnostic);
+                return self.types.core().error;
+            };
+            if symbol.origin == SymbolOrigin::Builtin {
+                let builtin = symbol.name.clone();
+                return self.infer_builtin_call(
+                    &builtin,
+                    arguments,
+                    &argument_types,
+                    span,
+                    return_type,
+                );
+            }
         }
 
         let declaration = self
@@ -3241,6 +3258,24 @@ impl<'a> Checker<'a> {
             "app_table_save_atomic"
             | "app_table_save_schema_atomic"
             | "app_table_save_schema_full_atomic" => 3,
+            "crypto_random_bytes_exact" => 1,
+            "crypto_sha256_exact" | "crypto_equal_32_exact" => 2,
+            "crypto_hmac_sha256_exact"
+            | "crypto_password_pbkdf2_sha256_v1_exact"
+            | "crypto_password_scrypt_dotaznik_v1_exact" => 3,
+            "postgres_connect_poll" | "postgres_connection_close" => 1,
+            "postgres_connect_start_exact"
+            | "postgres_query_poll_exact"
+            | "postgres_transaction_start" => 3,
+            "postgres_query_start_exact" => 4,
+            "filesystem_root_open_exact" => 4,
+            "filesystem_upload_begin_exact" => 5,
+            "filesystem_read_open_exact" | "filesystem_read_at_exact" => 5,
+            "filesystem_read_close" => 2,
+            "filesystem_upload_write_exact"
+            | "filesystem_upload_seal"
+            | "filesystem_upload_publish_exact" => 3,
+            "filesystem_upload_abort" | "filesystem_upload_close" | "filesystem_root_close" => 2,
             "net_tcp_connect" | "net_tcp_connect_dns" => 2,
             "net_tcp_listen_on" => 2,
             "net_tcp_listen_on_prefix" => 3,
@@ -3414,8 +3449,10 @@ impl<'a> Checker<'a> {
             "ui_app_table_cell_if_revision" => 5,
             "ui_app_table_insert_row" | "ui_app_table_remove_row" => 2,
             "ui_app_table_insert_row_if_revision" | "ui_app_table_remove_row_if_revision" => 3,
-            "ui_app_table_move_row" => 3,
-            "ui_app_table_move_row_if_revision" => 4,
+            "app_list_move_text" | "app_table_move_row" | "ui_app_table_move_row" => 3,
+            "app_list_move_text_if_revision"
+            | "app_table_move_row_if_revision"
+            | "ui_app_table_move_row_if_revision" => 4,
             "ui_app_table_read_cell" => 4,
             "ui_app_table_read_cell_exact" => 5,
             "ui_app_table_read_cell_exact_if_revision" => 6,
@@ -3448,7 +3485,7 @@ impl<'a> Checker<'a> {
             "ui_app_table_filter_text" => 4,
             "ui_app_table_filter_text_if_revision" => 5,
             "ui_app_table_filter_text_ex" => 5,
-            "ui_app_table_filter_text_ex_if_revision" => 6,
+            "app_table_filter_text_ex_if_revision" | "ui_app_table_filter_text_ex_if_revision" => 6,
             "ui_app_table_filter_int"
             | "ui_app_table_filter_uint"
             | "ui_app_table_filter_float"
@@ -8778,6 +8815,111 @@ impl<'a> Checker<'a> {
                 }
                 core.uint_size
             }
+            "crypto_random_bytes_exact" => {
+                // The reviewed entropy boundary borrows exactly one writable
+                // byte view; bounds/status checks remain the native contract.
+                if let Some(actual) = argument_types.first() {
+                    self.unify_or_error(write_byte_slice, *actual, arg_span(0));
+                }
+                core.int32
+            }
+            "crypto_sha256_exact"
+            | "crypto_hmac_sha256_exact"
+            | "crypto_password_pbkdf2_sha256_v1_exact"
+            | "crypto_password_scrypt_dotaznik_v1_exact"
+            | "crypto_equal_32_exact" => {
+                // Exact extents/provider status are checked by the reviewed
+                // host adapter; source types enforce every byte borrow.
+                let output_index = match name {
+                    "crypto_sha256_exact" => Some(1),
+                    "crypto_equal_32_exact" => None,
+                    _ => Some(2),
+                };
+                for (index, actual) in argument_types.iter().enumerate() {
+                    let expected = if output_index == Some(index) {
+                        write_byte_slice
+                    } else {
+                        read_byte_slice
+                    };
+                    self.unify_or_error(expected, *actual, arg_span(index));
+                }
+                core.int32
+            }
+            "postgres_connect_start_exact"
+            | "postgres_connect_poll"
+            | "postgres_query_start_exact"
+            | "postgres_query_poll_exact"
+            | "postgres_transaction_start"
+            | "postgres_connection_close" => {
+                // The reviewed PG boundary mixes exact scalar widths with
+                // directional byte borrows; extents/state remain runtime checks.
+                for (index, actual) in argument_types.iter().enumerate() {
+                    let expected = match (name, index) {
+                        ("postgres_connect_start_exact", 0) => read_byte_slice,
+                        ("postgres_connect_start_exact", 1) => core.uint32,
+                        ("postgres_connect_start_exact", 2) => write_byte_slice,
+                        ("postgres_connect_poll" | "postgres_connection_close", 0)
+                        | ("postgres_query_start_exact", 0)
+                        | ("postgres_query_poll_exact", 0)
+                        | ("postgres_transaction_start", 0) => core.uint64,
+                        ("postgres_query_start_exact", 1 | 2) => read_byte_slice,
+                        ("postgres_query_start_exact", 3) => core.uint32,
+                        ("postgres_query_poll_exact", 1 | 2) => write_byte_slice,
+                        ("postgres_transaction_start", 1) => core.uint8,
+                        ("postgres_transaction_start", 2) => core.uint32,
+                        _ => continue,
+                    };
+                    self.unify_or_error(expected, *actual, arg_span(index));
+                }
+                core.int32
+            }
+            "filesystem_root_open_exact"
+            | "filesystem_upload_begin_exact"
+            | "filesystem_upload_write_exact"
+            | "filesystem_upload_seal"
+            | "filesystem_upload_publish_exact"
+            | "filesystem_upload_abort"
+            | "filesystem_upload_close"
+            | "filesystem_root_close"
+            | "filesystem_read_open_exact"
+            | "filesystem_read_at_exact"
+            | "filesystem_read_close" => {
+                // Private retained-handle operations borrow directional bytes;
+                // identity, exact extents and lifecycle remain runtime checks.
+                for (index, actual) in argument_types.iter().enumerate() {
+                    let expected = match (name, index) {
+                        ("filesystem_root_open_exact", 0 | 1)
+                        | ("filesystem_upload_begin_exact", 1)
+                        | ("filesystem_upload_write_exact", 1)
+                        | ("filesystem_upload_publish_exact", 1)
+                        | ("filesystem_read_open_exact", 1) => read_byte_slice,
+                        ("filesystem_root_open_exact", 2 | 3)
+                        | ("filesystem_upload_begin_exact", 3 | 4)
+                        | ("filesystem_upload_write_exact", 2)
+                        | ("filesystem_upload_seal", 2)
+                        | ("filesystem_upload_publish_exact", 2)
+                        | ("filesystem_upload_abort", 1)
+                        | ("filesystem_upload_close", 1)
+                        | ("filesystem_root_close", 1)
+                        | ("filesystem_read_open_exact", 2..=4)
+                        | ("filesystem_read_at_exact", 2..=4)
+                        | ("filesystem_read_close", 1) => write_byte_slice,
+                        ("filesystem_upload_begin_exact", 0 | 2)
+                        | ("filesystem_upload_write_exact", 0)
+                        | ("filesystem_upload_seal", 0 | 1)
+                        | ("filesystem_upload_publish_exact", 0)
+                        | ("filesystem_upload_abort", 0)
+                        | ("filesystem_upload_close", 0)
+                        | ("filesystem_root_close", 0)
+                        | ("filesystem_read_open_exact", 0)
+                        | ("filesystem_read_at_exact", 0 | 1)
+                        | ("filesystem_read_close", 0) => core.uint64,
+                        _ => continue,
+                    };
+                    self.unify_or_error(expected, *actual, arg_span(index));
+                }
+                core.int32
+            }
             "net_tcp_receive" => {
                 if let Some(actual) = argument_types.first() {
                     self.unify_or_error(core.uint_size, *actual, arg_span(0));
@@ -9729,8 +9871,13 @@ impl<'a> Checker<'a> {
                 }
                 core.bool_
             }
-            "ui_app_table_move_row" | "ui_app_table_move_row_if_revision" => {
-                let expected_types = if name == "ui_app_table_move_row_if_revision" {
+            "app_list_move_text"
+            | "app_list_move_text_if_revision"
+            | "app_table_move_row"
+            | "app_table_move_row_if_revision"
+            | "ui_app_table_move_row"
+            | "ui_app_table_move_row_if_revision" => {
+                let expected_types = if name.ends_with("_if_revision") {
                     &[core.int32, core.int32, core.int32, core.uint64][..]
                 } else {
                     &[core.int32, core.int32, core.int32][..]
@@ -9975,7 +10122,7 @@ impl<'a> Checker<'a> {
                 }
                 core.bool_
             }
-            "ui_app_table_filter_text_ex_if_revision" => {
+            "app_table_filter_text_ex_if_revision" | "ui_app_table_filter_text_ex_if_revision" => {
                 for (index, expected) in [
                     core.int32,
                     core.int32,
@@ -12618,6 +12765,51 @@ fn annotation_path_text(annotation: &jadren_parser::Annotation) -> String {
         .join(".")
 }
 
+fn function_suggestion<'a>(resolution: &'a ResolutionOutput, name: &Name) -> Option<&'a str> {
+    let root = resolution.scope(resolution.root_scope)?;
+    let mut candidates = root
+        .symbols
+        .values()
+        .filter_map(|id| resolution.symbol(*id))
+        .filter(|symbol| matches!(symbol.kind, SymbolKind::Function | SymbolKind::BuiltinValue))
+        .filter(|symbol| one_edit_apart(&name.text, &symbol.name))
+        .filter(|symbol| {
+            !resolution.scopes.iter().any(|scope| {
+                scope.id != root.id
+                    && scope.span.start <= name.span.start
+                    && scope.span.end >= name.span.end
+                    && scope
+                        .symbols
+                        .keys()
+                        .any(|key| key.namespace == Namespace::Value && key.name == symbol.name)
+            })
+        });
+    let candidate = candidates.next()?;
+    candidates
+        .next()
+        .is_none()
+        .then_some(candidate.name.as_str())
+}
+
+// Jadren identifiers are ASCII. Compare one insertion, deletion or substitution
+// without allocating an edit-distance matrix for user-controlled names.
+fn one_edit_apart(left: &str, right: &str) -> bool {
+    let (short, long) = if left.len() <= right.len() {
+        (left.as_bytes(), right.as_bytes())
+    } else {
+        (right.as_bytes(), left.as_bytes())
+    };
+    if long.len() - short.len() > 1 {
+        return false;
+    }
+    let common = short.iter().zip(long).take_while(|(a, b)| a == b).count();
+    if common == short.len() {
+        return short.len() != long.len();
+    }
+    let skip = usize::from(short.len() == long.len());
+    short[common + skip..] == long[common + 1..]
+}
+
 fn is_valid_export_symbol(name: &str) -> bool {
     let mut characters = name.chars();
     let Some(first) = characters.next() else {
@@ -12762,6 +12954,54 @@ mod tests {
         assert!(!resolution.has_errors(), "{:?}", resolution.diagnostics);
         check_types(source, &parsed.file, &resolution)
     }
+    #[test]
+    fn existing_app_model_calls_require_exact_argument_types_and_arity() {
+        let valid = check(
+            r#"fn main() {
+            let a: Bool = app_list_move_text(0, 0, 1)
+            let b: Bool = app_list_move_text_if_revision(0, 0, 1, 1u64)
+            let c: Bool = app_table_move_row(0, 0, 1)
+            let d: Bool = app_table_move_row_if_revision(0, 0, 1, 1u64)
+            let e: Bool = app_table_filter_text_ex_if_revision(0, 1, 0, "test", 0, 1u64)
+        }"#,
+        );
+        assert!(!valid.has_errors(), "{:?}", valid.diagnostics);
+        for call in [
+            "app_list_move_text(0, 1)",
+            "app_list_move_text_if_revision(0, 0, 1, false)",
+            "app_table_move_row(0, true, 1)",
+            "app_table_move_row_if_revision(0, 0, 1)",
+            "app_table_filter_text_ex_if_revision(0, 1, 0, 42, 0, 1u64)",
+        ] {
+            let output = check(&format!("fn main() {{ {call} }}"));
+            assert!(output.has_errors(), "{call}");
+            assert!(output.diagnostics.iter().all(|d| d.code != "J0322"));
+        }
+    }
+
+    #[test]
+    fn unresolved_direct_calls_are_errors_with_only_unambiguous_suggestions() {
+        let output = check("fn main() { prnt(\"Hello, Jadren\") }");
+        assert_eq!(output.diagnostics.len(), 1);
+        let diagnostic = &output.diagnostics[0];
+        assert_eq!(diagnostic.code, "J0322");
+        assert_eq!(diagnostic.message, "unknown function `prnt`");
+        assert_eq!(diagnostic.help.as_deref(), Some("did you mean `print`?"));
+        let ambiguous = check("fn pant() {} fn pint() {} fn main() { pent() }");
+        assert_eq!(ambiguous.diagnostics.len(), 1);
+        assert!(ambiguous.diagnostics[0].help.is_none());
+        let unique = check("fn launch() {} fn main() { launchh() }");
+        assert_eq!(
+            unique.diagnostics[0].help.as_deref(),
+            Some("did you mean `launch`?")
+        );
+        let shadowed = check("fn launch() {} fn main() { let launch = 1; launchh() }");
+        assert!(shadowed.diagnostics[0].help.is_none());
+        let nested = check("fn main() { print(unknown_function(1)) }");
+        assert_eq!(nested.diagnostics[0].code, "J0322");
+        assert!(nested.diagnostics[0].help.is_none());
+    }
+
     #[test]
     fn infers_literals_locals_and_arithmetic() {
         let output = check("module test; fn main() { let x = 1; let y = x + 2; print(y) }");
@@ -15862,6 +16102,619 @@ mod tests {
             "module test; fn main() -> Int32 { var request: [UInt8; 16] = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]; let frame: UIntSize = http_request_chunked_frame_length_prefix(request, 8usize); return frame as Int32 }",
         );
         assert!(!output.has_errors(), "{:?}", output.diagnostics);
+    }
+
+    #[test]
+    fn checks_crypto_random_exact_writable_byte_views_and_status() {
+        let output = check(
+            "module test; fn slice(output: write Slice<UInt8>) -> Int32 { return crypto_random_bytes_exact(output) } fn buffer(output: write Buffer<UInt8>) -> Int32 { return crypto_random_bytes_exact(output) } fn window(output: write Buffer<UInt8>) -> Int32 { return crypto_random_bytes_exact(buffer_slice_write(output, 1usize, 2usize)) } fn main() -> Int32 { var one: [UInt8; 1] = [0u8]; var four: [UInt8; 4] = [0u8, 0u8, 0u8, 0u8]; var empty: [UInt8; 0] = []; let first: Int32 = crypto_random_bytes_exact(one); let second: Int32 = crypto_random_bytes_exact(four); let rejected_at_runtime: Int32 = crypto_random_bytes_exact(empty); return first + second + rejected_at_runtime }",
+        );
+        assert!(!output.has_errors(), "{:?}", output.diagnostics);
+    }
+
+    #[test]
+    fn rejects_crypto_random_exact_wrong_types_and_read_only_views() {
+        for source in [
+            "module test; fn fill(output: read Slice<UInt8>) { crypto_random_bytes_exact(output) }",
+            "module test; fn fill(output: read Buffer<UInt8>) { crypto_random_bytes_exact(output) }",
+            "module test; fn fill(output: write Slice<Int32>) { crypto_random_bytes_exact(output) }",
+            "module test; fn fill() { var output: [UInt16; 1] = [0u16]; crypto_random_bytes_exact(output) }",
+            "module test; fn fill() { crypto_random_bytes_exact(7u8) }",
+            "module test; fn fill() { crypto_random_bytes_exact(\"bytes\") }",
+            "module test; fn fill(output: write Slice<UInt8>) -> Bool { return crypto_random_bytes_exact(output) }",
+        ] {
+            let output = check(source);
+            assert!(
+                output
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == "J0301"),
+                "{source}: {:?}",
+                output.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_crypto_random_exact_wrong_arity_without_panicking() {
+        for source in [
+            "module test; fn fill() { crypto_random_bytes_exact() }",
+            "module test; fn fill(output: write Slice<UInt8>) { crypto_random_bytes_exact(output, output) }",
+        ] {
+            let output = check(source);
+            assert!(
+                output
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.code == "J0304"),
+                "{source}: {:?}",
+                output.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn checks_crypto_password_exact_directional_views_and_status() {
+        for (name, arguments) in [
+            ("crypto_sha256_exact", "input, output"),
+            ("crypto_hmac_sha256_exact", "input, input, output"),
+            (
+                "crypto_password_pbkdf2_sha256_v1_exact",
+                "input, input, output",
+            ),
+            (
+                "crypto_password_scrypt_dotaznik_v1_exact",
+                "input, input, output",
+            ),
+            ("crypto_equal_32_exact", "input, input"),
+        ] {
+            for storage in ["Slice", "Buffer"] {
+                for capability in ["read", "write"] {
+                    let output = check(&format!(
+                        "module test; fn call(input: {capability} {storage}<UInt8>, output: write {storage}<UInt8>) -> Int32 {{ return {name}({arguments}) }}",
+                    ));
+                    assert!(
+                        !output.has_errors(),
+                        "{name}/{capability}/{storage}: {:?}",
+                        output.diagnostics
+                    );
+                }
+            }
+            let output = check(&format!(
+                "module test; fn owner(input: Buffer<UInt8>, output: Buffer<UInt8>) -> Int32 {{ return {name}({arguments}) }} fn array() -> Int32 {{ var input: [UInt8; 0] = []; var output: [UInt8; 1] = [0u8]; return {name}({arguments}) }}",
+            ));
+            assert!(!output.has_errors(), "{name}: {:?}", output.diagnostics);
+        }
+    }
+
+    #[test]
+    fn rejects_crypto_password_exact_wrong_types_directions_and_return() {
+        for (name, arguments, writes_output) in [
+            ("crypto_sha256_exact", "input, output", true),
+            ("crypto_hmac_sha256_exact", "input, input, output", true),
+            (
+                "crypto_password_pbkdf2_sha256_v1_exact",
+                "input, input, output",
+                true,
+            ),
+            (
+                "crypto_password_scrypt_dotaznik_v1_exact",
+                "input, input, output",
+                true,
+            ),
+            ("crypto_equal_32_exact", "input, input", false),
+        ] {
+            for input_type in [
+                "read Slice<UInt16>",
+                "read Buffer<Int32>",
+                "UInt8",
+                "String",
+            ] {
+                let output = check(&format!(
+                    "module test; fn call(input: {input_type}, output: write Slice<UInt8>) -> Int32 {{ return {name}({arguments}) }}",
+                ));
+                assert!(
+                    output.diagnostics.iter().any(|error| error.code == "J0301"),
+                    "{name}/{input_type}: {:?}",
+                    output.diagnostics
+                );
+            }
+            for output_type in [
+                "read Slice<UInt8>",
+                "read Buffer<UInt8>",
+                "write Slice<UInt16>",
+            ] {
+                if writes_output {
+                    let output = check(&format!(
+                        "module test; fn call(input: read Slice<UInt8>, output: {output_type}) -> Int32 {{ return {name}({arguments}) }}",
+                    ));
+                    assert!(
+                        output.diagnostics.iter().any(|error| error.code == "J0301"),
+                        "{name}/{output_type}: {:?}",
+                        output.diagnostics
+                    );
+                }
+            }
+            let output = check(&format!(
+                "module test; fn call(input: read Slice<UInt8>, output: write Slice<UInt8>) -> Bool {{ return {name}({arguments}) }}",
+            ));
+            assert!(
+                output.diagnostics.iter().any(|error| error.code == "J0301"),
+                "{name}/return: {:?}",
+                output.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_crypto_password_exact_wrong_arity_without_panicking() {
+        for (name, arity) in [
+            ("crypto_sha256_exact", 2usize),
+            ("crypto_hmac_sha256_exact", 3),
+            ("crypto_password_pbkdf2_sha256_v1_exact", 3),
+            ("crypto_password_scrypt_dotaznik_v1_exact", 3),
+            ("crypto_equal_32_exact", 2),
+        ] {
+            for count in [0, arity - 1, arity + 1] {
+                let arguments = vec!["bytes"; count].join(", ");
+                let output = check(&format!(
+                    "module test; fn call(bytes: write Slice<UInt8>) {{ {name}({arguments}) }}",
+                ));
+                assert!(
+                    output.diagnostics.iter().any(|error| error.code == "J0304"),
+                    "{name}/{count}: {:?}",
+                    output.diagnostics
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn checks_postgres_directional_views_scalars_and_status() {
+        for (name, arguments) in [
+            ("postgres_connect_start_exact", "input, timeout, output"),
+            ("postgres_connect_poll", "handle"),
+            (
+                "postgres_query_start_exact",
+                "handle, input, input, timeout",
+            ),
+            ("postgres_query_poll_exact", "handle, output, meta"),
+            ("postgres_transaction_start", "handle, action, timeout"),
+            ("postgres_connection_close", "handle"),
+        ] {
+            for storage in ["Slice", "Buffer"] {
+                for capability in ["read", "write"] {
+                    let output = check(&format!(
+                        "module test; fn call(input: {capability} {storage}<UInt8>, output: write {storage}<UInt8>, meta: write {storage}<UInt8>, handle: UInt64, timeout: UInt32, action: UInt8) -> Int32 {{ return {name}({arguments}) }}",
+                    ));
+                    assert!(
+                        !output.has_errors(),
+                        "{name}/{capability}/{storage}: {:?}",
+                        output.diagnostics
+                    );
+                }
+            }
+            let output = check(&format!(
+                "module test; fn owner(input: Buffer<UInt8>, output: Buffer<UInt8>, meta: Buffer<UInt8>, handle: UInt64, timeout: UInt32, action: UInt8) -> Int32 {{ return {name}({arguments}) }} fn array(handle: UInt64, timeout: UInt32, action: UInt8) -> Int32 {{ var input: [UInt8; 0] = []; var output: [UInt8; 1] = [0u8]; var meta: [UInt8; 1] = [0u8]; return {name}({arguments}) }}",
+            ));
+            assert!(!output.has_errors(), "{name}: {:?}", output.diagnostics);
+        }
+    }
+
+    #[test]
+    fn rejects_postgres_wrong_types_directions_and_status() {
+        // Each fixture changes exactly one expected scalar/view direction.
+        for (name, arguments, bad_parameter) in [
+            (
+                "postgres_connect_start_exact",
+                "input, timeout, output",
+                "input: read Slice<UInt16>",
+            ),
+            (
+                "postgres_connect_start_exact",
+                "input, timeout, output",
+                "timeout: UInt64",
+            ),
+            (
+                "postgres_connect_start_exact",
+                "input, timeout, output",
+                "output: read Slice<UInt8>",
+            ),
+            (
+                "postgres_connect_start_exact",
+                "input, timeout, output",
+                "output: write Slice<UInt16>",
+            ),
+            ("postgres_connect_poll", "handle", "handle: UInt32"),
+            (
+                "postgres_query_start_exact",
+                "handle, input, params, timeout",
+                "handle: Int64",
+            ),
+            (
+                "postgres_query_start_exact",
+                "handle, input, params, timeout",
+                "input: String",
+            ),
+            (
+                "postgres_query_start_exact",
+                "handle, input, params, timeout",
+                "params: read Buffer<UInt16>",
+            ),
+            (
+                "postgres_query_start_exact",
+                "handle, input, params, timeout",
+                "timeout: Int32",
+            ),
+            (
+                "postgres_query_poll_exact",
+                "handle, output, meta",
+                "handle: Bool",
+            ),
+            (
+                "postgres_query_poll_exact",
+                "handle, output, meta",
+                "output: read Buffer<UInt8>",
+            ),
+            (
+                "postgres_query_poll_exact",
+                "handle, output, meta",
+                "meta: read Slice<UInt8>",
+            ),
+            (
+                "postgres_query_poll_exact",
+                "handle, output, meta",
+                "meta: write Slice<UInt16>",
+            ),
+            (
+                "postgres_transaction_start",
+                "handle, action, timeout",
+                "handle: UInt32",
+            ),
+            (
+                "postgres_transaction_start",
+                "handle, action, timeout",
+                "action: UInt32",
+            ),
+            (
+                "postgres_transaction_start",
+                "handle, action, timeout",
+                "timeout: UInt64",
+            ),
+            ("postgres_connection_close", "handle", "handle: Int64"),
+        ] {
+            let parameters = [
+                "input: read Slice<UInt8>",
+                "params: read Slice<UInt8>",
+                "output: write Slice<UInt8>",
+                "meta: write Slice<UInt8>",
+                "handle: UInt64",
+                "timeout: UInt32",
+                "action: UInt8",
+            ];
+            let replaced_name = bad_parameter.split(':').next().expect("parameter name");
+            let declaration = parameters
+                .map(|parameter| {
+                    if parameter.split(':').next() == Some(replaced_name) {
+                        bad_parameter
+                    } else {
+                        parameter
+                    }
+                })
+                .join(", ");
+            let output = check(&format!(
+                "module test; fn call({declaration}) -> Int32 {{ return {name}({arguments}) }}"
+            ));
+            assert!(
+                output.diagnostics.iter().any(|error| error.code == "J0301"),
+                "{name}/{bad_parameter}: {:?}",
+                output.diagnostics
+            );
+        }
+        for (name, arguments) in [
+            ("postgres_connect_start_exact", "input, timeout, output"),
+            ("postgres_connect_poll", "handle"),
+            (
+                "postgres_query_start_exact",
+                "handle, input, input, timeout",
+            ),
+            ("postgres_query_poll_exact", "handle, output, meta"),
+            ("postgres_transaction_start", "handle, action, timeout"),
+            ("postgres_connection_close", "handle"),
+        ] {
+            let output = check(&format!(
+                "module test; fn call(input: read Slice<UInt8>, output: write Slice<UInt8>, meta: write Slice<UInt8>, handle: UInt64, timeout: UInt32, action: UInt8) -> Bool {{ return {name}({arguments}) }}"
+            ));
+            assert!(
+                output.diagnostics.iter().any(|error| error.code == "J0301"),
+                "{name}/result: {:?}",
+                output.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_postgres_wrong_arity_without_panicking() {
+        for (name, arity) in [
+            ("postgres_connect_start_exact", 3usize),
+            ("postgres_connect_poll", 1),
+            ("postgres_query_start_exact", 4),
+            ("postgres_query_poll_exact", 3),
+            ("postgres_transaction_start", 3),
+            ("postgres_connection_close", 1),
+        ] {
+            for count in [0, arity - 1, arity + 1] {
+                let arguments = vec!["bytes"; count].join(", ");
+                let output = check(&format!(
+                    "module test; fn call(bytes: write Slice<UInt8>) {{ {name}({arguments}) }}"
+                ));
+                assert!(
+                    output.diagnostics.iter().any(|error| error.code == "J0304"),
+                    "{name}/{count}: {:?}",
+                    output.diagnostics
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn checks_filesystem_directional_views_scalars_and_status() {
+        for (name, parameters) in filesystem_signature_cases() {
+            let arguments = parameters
+                .iter()
+                .map(|(parameter, _)| *parameter)
+                .collect::<Vec<_>>()
+                .join(", ");
+            for mode in [
+                "slice",
+                "write_slice",
+                "owner",
+                "read_buffer",
+                "write_buffer",
+            ] {
+                let declaration = parameters
+                    .iter()
+                    .map(|(parameter, ty)| {
+                        let storage = if *ty == "UInt64" {
+                            String::from(*ty)
+                        } else if mode == "owner" {
+                            String::from("Buffer<UInt8>")
+                        } else if mode == "write_slice" {
+                            String::from("write Slice<UInt8>")
+                        } else if mode == "read_buffer" {
+                            ty.replace("Slice", "Buffer")
+                        } else if mode == "write_buffer" {
+                            String::from("write Buffer<UInt8>")
+                        } else {
+                            String::from(*ty)
+                        };
+                        format!("{parameter}: {storage}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let output = check(&format!(
+                    "module test; fn call({declaration}) -> Int32 {{ return {name}({arguments}) }}"
+                ));
+                assert!(
+                    !output.has_errors(),
+                    "{name}/{mode}: {:?}",
+                    output.diagnostics
+                );
+            }
+            let declaration = parameters
+                .iter()
+                .map(|(parameter, ty)| format!("{parameter}: {}", ty.replace("Slice", "Buffer")))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let windows = parameters
+                .iter()
+                .map(|(parameter, ty)| {
+                    if ty.starts_with("read") {
+                        format!("buffer_slice({parameter}, 1usize, 2usize)")
+                    } else if ty.starts_with("write") {
+                        format!("buffer_slice_write({parameter}, 1usize, 2usize)")
+                    } else {
+                        String::from(*parameter)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let output = check(&format!(
+                "module test; fn call({declaration}) -> Int32 {{ return {name}({windows}) }}"
+            ));
+            assert!(
+                !output.has_errors(),
+                "{name}/windows: {:?}",
+                output.diagnostics
+            );
+            let scalars = parameters
+                .iter()
+                .filter(|(_, ty)| *ty == "UInt64")
+                .map(|(parameter, ty)| format!("{parameter}: {ty}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let arrays = parameters
+                .iter()
+                .filter(|(_, ty)| *ty != "UInt64")
+                .map(|(parameter, ty)| {
+                    if ty.starts_with("read") {
+                        format!("var {parameter}: [UInt8; 0] = [];")
+                    } else {
+                        format!("var {parameter}: [UInt8; 1] = [0u8];")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let output = check(&format!(
+                "module test; fn call({scalars}) -> Int32 {{ {arrays} return {name}({arguments}) }}"
+            ));
+            assert!(
+                !output.has_errors(),
+                "{name}/arrays: {:?}",
+                output.diagnostics
+            );
+        }
+    }
+
+    type FilesystemSignatureCase = (&'static str, &'static [(&'static str, &'static str)]);
+
+    fn filesystem_signature_cases() -> [FilesystemSignatureCase; 11] {
+        [
+            (
+                "filesystem_root_open_exact",
+                &[
+                    ("input", "read Slice<UInt8>"),
+                    ("identity", "read Slice<UInt8>"),
+                    ("output", "write Slice<UInt8>"),
+                    ("diagnostic", "write Slice<UInt8>"),
+                ],
+            ),
+            (
+                "filesystem_upload_begin_exact",
+                &[
+                    ("handle", "UInt64"),
+                    ("input", "read Slice<UInt8>"),
+                    ("length", "UInt64"),
+                    ("output", "write Slice<UInt8>"),
+                    ("diagnostic", "write Slice<UInt8>"),
+                ],
+            ),
+            (
+                "filesystem_upload_write_exact",
+                &[
+                    ("handle", "UInt64"),
+                    ("input", "read Slice<UInt8>"),
+                    ("diagnostic", "write Slice<UInt8>"),
+                ],
+            ),
+            (
+                "filesystem_upload_seal",
+                &[
+                    ("handle", "UInt64"),
+                    ("length", "UInt64"),
+                    ("diagnostic", "write Slice<UInt8>"),
+                ],
+            ),
+            (
+                "filesystem_upload_publish_exact",
+                &[
+                    ("handle", "UInt64"),
+                    ("input", "read Slice<UInt8>"),
+                    ("diagnostic", "write Slice<UInt8>"),
+                ],
+            ),
+            (
+                "filesystem_upload_abort",
+                &[("handle", "UInt64"), ("diagnostic", "write Slice<UInt8>")],
+            ),
+            (
+                "filesystem_upload_close",
+                &[("handle", "UInt64"), ("diagnostic", "write Slice<UInt8>")],
+            ),
+            (
+                "filesystem_root_close",
+                &[("handle", "UInt64"), ("diagnostic", "write Slice<UInt8>")],
+            ),
+            (
+                "filesystem_read_open_exact",
+                &[
+                    ("handle", "UInt64"),
+                    ("input", "read Slice<UInt8>"),
+                    ("reader", "write Slice<UInt8>"),
+                    ("size", "write Slice<UInt8>"),
+                    ("diagnostic", "write Slice<UInt8>"),
+                ],
+            ),
+            (
+                "filesystem_read_at_exact",
+                &[
+                    ("handle", "UInt64"),
+                    ("offset", "UInt64"),
+                    ("output", "write Slice<UInt8>"),
+                    ("count", "write Slice<UInt8>"),
+                    ("diagnostic", "write Slice<UInt8>"),
+                ],
+            ),
+            (
+                "filesystem_read_close",
+                &[("handle", "UInt64"), ("diagnostic", "write Slice<UInt8>")],
+            ),
+        ]
+    }
+
+    #[test]
+    fn rejects_filesystem_wrong_types_directions_and_status() {
+        for (name, parameters) in filesystem_signature_cases() {
+            let arguments = parameters
+                .iter()
+                .map(|(parameter, _)| *parameter)
+                .collect::<Vec<_>>()
+                .join(", ");
+            for (bad_index, (_, expected)) in parameters.iter().enumerate() {
+                let bad_types = if *expected == "UInt64" {
+                    ["UInt32", "Int64", "Bool"]
+                } else if expected.starts_with("read") {
+                    ["String", "read Slice<UInt16>", "Bool"]
+                } else {
+                    [
+                        "read Slice<UInt8>",
+                        "read Buffer<UInt8>",
+                        "write Slice<UInt16>",
+                    ]
+                };
+                for bad_type in bad_types {
+                    let declaration = parameters
+                        .iter()
+                        .enumerate()
+                        .map(|(index, (parameter, ty))| {
+                            format!(
+                                "{parameter}: {}",
+                                if index == bad_index { bad_type } else { ty }
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let output = check(&format!(
+                        "module test; fn call({declaration}) -> Int32 {{ return {name}({arguments}) }}"
+                    ));
+                    assert!(
+                        output.diagnostics.iter().any(|error| error.code == "J0301"),
+                        "{name}/{bad_index}/{bad_type}: {:?}",
+                        output.diagnostics
+                    );
+                }
+            }
+            let declaration = parameters
+                .iter()
+                .map(|(parameter, ty)| format!("{parameter}: {ty}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let output = check(&format!(
+                "module test; fn call({declaration}) -> Bool {{ return {name}({arguments}) }}"
+            ));
+            assert!(
+                output.diagnostics.iter().any(|error| error.code == "J0301"),
+                "{name}/result: {:?}",
+                output.diagnostics
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_filesystem_wrong_arity_without_panicking() {
+        for (name, parameters) in filesystem_signature_cases() {
+            for count in [0, parameters.len() - 1, parameters.len() + 1] {
+                let arguments = vec!["bytes"; count].join(", ");
+                let output = check(&format!(
+                    "module test; fn call(bytes: write Slice<UInt8>) {{ {name}({arguments}) }}"
+                ));
+                assert!(
+                    output.diagnostics.iter().any(|error| error.code == "J0304"),
+                    "{name}/{count}: {:?}",
+                    output.diagnostics
+                );
+            }
+        }
     }
 
     #[test]
