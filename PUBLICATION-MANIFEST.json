@@ -175,8 +175,8 @@
     {
       "path": "crates/jadren-cli/src/scrypt_runtime.rs",
       "source": "crates/jadren-cli/src/scrypt_runtime.rs",
-      "bytes": 4550,
-      "sha256": "ec84f733da5b0027a1691c4f5ab11e20a1d5b6cb5387b278e27c75cb185dae7c"
+      "bytes": 4838,
+      "sha256": "6be72e2dd80a09a6bbde8042ffb46420d35d5250c86a7d104384f8dc290e11da"
     },
     {
       "path": "crates/jadren-cli/src/win32_desktop_runtime.c",
@@ -751,8 +751,8 @@
     {
       "path": "crates/jadren-runtime/src/lib.rs",
       "source": "crates/jadren-runtime/src/lib.rs",
-      "bytes": 358746,
-      "sha256": "b11732c374bf73ff02b80a1e041650429613caea785605d4c88dd8cb8ff72e55"
+      "bytes": 359811,
+      "sha256": "bb1e5809dce8bce9e953dad4e5676cd03502397a61d4593048004c04531e2097"
     },
     {
       "path": "crates/jadren-selfhost-api/Cargo.toml",

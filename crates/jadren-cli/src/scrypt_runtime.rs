@@ -3,8 +3,10 @@
 
 use jadren_jir::{Linkage, Module};
 
+#[cfg(any(windows, target_os = "linux"))]
+use std::path::Path;
 #[cfg(windows)]
-use std::{ffi::OsString, fs, path::Path, path::PathBuf};
+use std::{ffi::OsString, fs, path::PathBuf};
 
 const SYMBOL: &str = "crypto_password_scrypt_dotaznik_v1_exact";
 
@@ -107,6 +109,13 @@ mod tests {
                 span: None,
             }],
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_host_rejects_the_windows_provider() {
+        let error = build(Path::new("unsupported")).unwrap_err();
+        assert!(error.contains("requires a Windows x64 MSVC host"));
     }
 
     #[test]

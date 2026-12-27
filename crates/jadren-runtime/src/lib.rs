@@ -7771,16 +7771,19 @@ mod tests {
             second.add(32).cast::<Utf8String>().write(second_b.string);
         }
         outer.length = 2;
+        // Both array elements share the tag at byte zero. The record
+        // removal API encodes each distance in eight-byte words.
+        let variant = RECORD_FIELD_NAMED_ENUM_TAG_MARKER | 1;
         let fields = [
             CarrierDropFieldAbi {
-                payload_variant: 1,
+                payload_variant: variant | (1u64 << 32),
                 payload_offset: 8,
                 depth: u64::from(u32::MAX),
                 leaf_element_size: size_of::<Utf8String>() as u64,
                 leaf_alignment: align_of::<Utf8String>() as u64,
             },
             CarrierDropFieldAbi {
-                payload_variant: 1,
+                payload_variant: variant | (4u64 << 32),
                 payload_offset: 32,
                 depth: u64::from(u32::MAX),
                 leaf_element_size: size_of::<Utf8String>() as u64,
@@ -7788,6 +7791,16 @@ mod tests {
             },
         ];
 
+        // Check the field table itself before removal can zero or compact a slot.
+        for index in 0..outer.length as usize {
+            let slot = unsafe { outer.pointer.cast::<CarrierBytes>().add(index) };
+            for field in fields {
+                assert_eq!(
+                    unsafe { super::record_field_is_active(slot.cast(), field) },
+                    Ok(true)
+                );
+            }
+        }
         assert_eq!(
             unsafe {
                 buffer_remove_drop_record_fields(
@@ -8047,7 +8060,7 @@ mod tests {
     #[allow(unsafe_code)]
     fn enum_carrier_field_table_selects_general_path_tags() {
         #[repr(C, align(8))]
-        struct CarrierBytes([u8; 104]);
+        struct CarrierBytes([u8; 112]);
 
         let _guard = TEST_RUNTIME_LOCK.lock().expect("runtime test lock");
         RUNTIME_STATE.store(STATE_UNINITIALIZED, Ordering::Release);
@@ -8058,7 +8071,7 @@ mod tests {
         assert_eq!(first.status, StringStatus::Ok.code());
         assert_eq!(second.status, StringStatus::Ok.code());
 
-        let mut carrier = CarrierBytes([0; 104]);
+        let mut carrier = CarrierBytes([0; 112]);
         unsafe {
             let bytes = carrier.0.as_mut_ptr();
             bytes.cast::<u32>().write(1);
@@ -8069,7 +8082,9 @@ mod tests {
             bytes.add(56).cast::<u32>().write(1);
             bytes.add(64).cast::<u32>().write(1);
             bytes.add(72).cast::<u32>().write(1);
-            bytes.add(80).cast::<Utf8String>().write(second.string);
+            // The second four-tag path starts after the first descriptor.
+            bytes.add(80).cast::<u32>().write(1);
+            bytes.add(88).cast::<Utf8String>().write(second.string);
         }
         let packed_variant = ENUM_FIELD_PATH_MARKER_BASE
             | (4u64 << 56)
@@ -8087,13 +8102,20 @@ mod tests {
             },
             CarrierDropFieldAbi {
                 payload_variant: packed_variant,
-                payload_offset: 80,
+                payload_offset: 88,
                 depth: u64::from(u32::MAX),
                 leaf_element_size: size_of::<Utf8String>() as u64,
                 leaf_alignment: align_of::<Utf8String>() as u64,
             },
         ];
 
+        // A cleared carrier alone cannot prove both owners were selected.
+        for field in fields {
+            assert_eq!(
+                unsafe { super::enum_carrier_field_is_active(carrier.0.as_ptr(), field) },
+                Ok(true)
+            );
+        }
         assert_eq!(
             unsafe {
                 carrier_destroy_enum_fields(
