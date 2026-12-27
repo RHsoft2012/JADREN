@@ -8,10 +8,15 @@ are ABI-compatible.
 
 | Artifact | Current value | Meaning |
 | --- | --- | --- |
-| Compiler/public installer | `0.1.3-preview.13` | unsigned evaluation preview |
+| Windows x64 compiler ZIP and installer | `0.1.3-preview.14` | Owner-signed preview with a self-signed certificate |
+| Linux, Unity bundle and full catalog | `0.1.3-preview.13` | Unchanged by the Windows update |
 | Language edition | `0.1-draft` | syntax and standard APIs may still change |
 | Unity package | `com.jadren.animation` `0.1.3` | experimental Unity integration |
 | VS Code extension | `jadren-vscode` `0.1.3` | syntax, LSP diagnostics and navigation |
+
+The Windows CLI prints `jadren 0.1.3`. Use the package filename or
+`version.json` to identify the preview. [Downloads](https://jadren.rhsoft.eu/downloads.html)
+lists each artifact with its release line.
 
 Preview patch releases may change diagnostics, generated artifacts, package
 contracts or editor behaviour. Projects should pin the compiler, Unity package

@@ -163,7 +163,7 @@ impl<F: Copy + Send + Sync> CpuDispatch<F> {
     }
 }
 
-/// Reproducible target-machine inputs for JAD-607.
+/// Reproducible target-machine inputs for object emission.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ObjectOptions {
     pub cpu: String,
@@ -196,8 +196,8 @@ impl ObjectOptions {
     /// Returns the portable x86-64 baseline policy.
     ///
     /// The baseline deliberately leaves LLVM's feature string empty and uses
-    /// the generic `x86-64` CPU name.  This is the only SIMD policy available
-    /// in JAD-909; AVX variants must be introduced as separate policies so a
+    /// the generic `x86-64` CPU name.
+    /// AVX variants must be introduced as separate policies so a
     /// caller cannot accidentally make the baseline ISA-dependent.
     #[must_use]
     pub fn x86_64_baseline() -> Self {
@@ -210,7 +210,7 @@ impl ObjectOptions {
         Self::for_variant_with_optimization(CpuVariant::X86_64Baseline, ObjectOptimization::Release)
     }
 
-    /// Returns the explicit x86-64 AVX2 policy used by JAD-910.
+    /// Returns the explicit x86-64 AVX2 policy.
     ///
     /// AVX2 is opt-in.  Keeping the feature in the target-machine input (and
     /// not in the JIR) lets the same verified module be emitted for baseline
@@ -314,10 +314,7 @@ impl fmt::Display for ObjectError {
                 write!(formatter, "failed to initialize LLVM x86 target: {message}")
             }
             Self::UnsupportedTriple(triple) => {
-                write!(
-                    formatter,
-                    "JAD-607 does not support target triple `{triple}`"
-                )
+                write!(formatter, "unsupported LLVM target triple `{triple}`")
             }
             Self::TargetLookup(message) => {
                 write!(formatter, "LLVM target lookup failed: {message}")
@@ -524,6 +521,15 @@ mod tests {
         lower_to_object_with_summary, write_object,
     };
     use crate::{DebugInfoConfig, DebugLocal, TypeLoweringConfig, lower_module_with_debug};
+
+    #[test]
+    fn unsupported_target_names_the_triple_without_internal_task_ids() {
+        let error = super::ObjectError::UnsupportedTriple("example-target".to_owned());
+        assert_eq!(
+            error.to_string(),
+            "unsupported LLVM target triple `example-target`"
+        );
+    }
 
     #[test]
     fn cpu_feature_selection_has_a_safe_baseline_fallback() {

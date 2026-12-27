@@ -2292,7 +2292,7 @@ const GPU_SUPPORTED_SUBSET_CASES_V0_3: [GpuSupportedSubsetCase; 28] = [
     ),
 ];
 
-/// Candidate full-family manifest used by JAD-1314IF conformance work. The
+/// Candidate full-family manifest used by conformance work. The
 /// active release gate remains V0_2 until DX12 and Metal execution reports
 /// cover this entire list.
 pub const JADREN_GPU_SUPPORTED_SUBSET_V0_3: GpuSupportedSubsetManifest =
@@ -2383,7 +2383,7 @@ pub fn admit_gpu_supported_subset_v0_2(
     admit_gpu_supported_subset_case(expected, words, entry_name)
 }
 
-/// Admits one exact case from the 28-case JAD-1314IF candidate manifest.
+/// Admits one exact case from the 28-case candidate manifest.
 /// This API is a conformance boundary until V0_3 becomes the active release
 /// gate after complete DX12 and Metal execution evidence exists.
 pub fn admit_gpu_supported_subset_v0_3(

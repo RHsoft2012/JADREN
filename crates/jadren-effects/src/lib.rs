@@ -573,6 +573,78 @@ impl Collector<'_> {
                 self.effects.insert(EffectKind::Blocking);
                 return;
             }
+            "crypto_random_bytes_exact" => {
+                // Reviewed synchronous OS entropy/loader boundary. Keep its
+                // foreign initialization and latency conservative; callers
+                // must never infer noalloc, realtime or compute support.
+                self.effects.insert(EffectKind::Write);
+                self.effects.insert(EffectKind::Allocate);
+                self.effects.insert(EffectKind::Io);
+                self.effects.insert(EffectKind::Blocking);
+                return;
+            }
+            "crypto_sha256_exact"
+            | "crypto_hmac_sha256_exact"
+            | "crypto_password_pbkdf2_sha256_v1_exact"
+            | "crypto_password_scrypt_dotaznik_v1_exact"
+            | "crypto_equal_32_exact" => {
+                // Reviewed host-only crypto calls remain opaque synchronous
+                // boundaries, including the provider-free comparison.
+                self.effects.insert(EffectKind::Read);
+                if name != "crypto_equal_32_exact" {
+                    self.effects.insert(EffectKind::Write);
+                }
+                self.effects.insert(EffectKind::Allocate);
+                self.effects.insert(EffectKind::Io);
+                self.effects.insert(EffectKind::Blocking);
+                return;
+            }
+            "postgres_connect_start_exact"
+            | "postgres_connect_poll"
+            | "postgres_query_start_exact"
+            | "postgres_query_poll_exact"
+            | "postgres_transaction_start"
+            | "postgres_connection_close" => {
+                // Scalar-only calls also mutate private connection/loader state.
+                // Provider allocation and latency stay conservative host effects.
+                self.effects.insert(EffectKind::Read);
+                self.effects.insert(EffectKind::Write);
+                self.effects.insert(EffectKind::Allocate);
+                self.effects.insert(EffectKind::Io);
+                self.effects.insert(EffectKind::Blocking);
+                return;
+            }
+            "filesystem_root_open_exact"
+            | "filesystem_upload_begin_exact"
+            | "filesystem_upload_write_exact"
+            | "filesystem_upload_seal"
+            | "filesystem_upload_publish_exact"
+            | "filesystem_upload_abort"
+            | "filesystem_upload_close"
+            | "filesystem_root_close"
+            | "filesystem_read_open_exact"
+            | "filesystem_read_at_exact"
+            | "filesystem_read_close" => {
+                // Provider/pool state and synchronous disk calls stay opaque
+                // host effects, including diagnostic-only release operations.
+                self.effects.insert(EffectKind::Read);
+                self.effects.insert(EffectKind::Write);
+                self.effects.insert(EffectKind::Allocate);
+                self.effects.insert(EffectKind::Io);
+                self.effects.insert(EffectKind::Blocking);
+                return;
+            }
+            "file_read_at_path"
+            | "net_tcp_send_all"
+            | "net_tcp_send_all_prefix"
+            | "app_state_save_atomic_if_revision" => {
+                // Preserve the conservative boundary for formerly unresolved
+                // calls and explicitly account for their blocking host I/O.
+                self.effects.insert(EffectKind::Unsafe);
+                self.effects.insert(EffectKind::Io);
+                self.effects.insert(EffectKind::Blocking);
+                return;
+            }
             "net_tcp_connect"
             | "net_tcp_connect_dns"
             | "net_tcp_listen"
@@ -1028,6 +1100,539 @@ mod tests {
         assert!(by_name("update").inferred.contains(EffectKind::Write));
         assert!(by_name("display").inferred.contains(EffectKind::Io));
         assert!(by_name("verify").inferred.contains(EffectKind::Panic));
+    }
+
+    #[test]
+    fn crypto_random_exact_has_conservative_direct_and_transitive_effects() {
+        let mut sources = SourceManager::new();
+        let id = sources.add(
+            "crypto-effects.jdn",
+            "module test; fn entropy(output: write Slice<UInt8>) -> Int32 { return crypto_random_bytes_exact(output) } fn wrapper(output: write Slice<UInt8>) -> Int32 { return entropy(output) }",
+        ).expect("source");
+        let source = sources.get(id).expect("source");
+        let lexed = lex(source);
+        let parsed = parse(source, &lexed.tokens);
+        assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+        let resolution = resolve(source, &parsed.file);
+        assert!(!resolution.has_errors(), "{:?}", resolution.diagnostics);
+        let checked = check_types(source, &parsed.file, &resolution);
+        assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+        let lowered = lower_hir(source, &parsed.file, &resolution, &checked);
+        assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+        let effects = infer_effects(&lowered.module, &resolution, &checked.types);
+        for name in ["entropy", "wrapper"] {
+            let summary = effects
+                .functions
+                .iter()
+                .find(|function| function.name == name)
+                .expect("summary");
+            for effect in [
+                EffectKind::Write,
+                EffectKind::Allocate,
+                EffectKind::Io,
+                EffectKind::Blocking,
+            ] {
+                assert!(summary.inferred.contains(effect), "{name}: {summary:?}");
+            }
+            assert!(
+                !summary.inferred.contains(EffectKind::Unsafe),
+                "{summary:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn crypto_random_exact_rejects_direct_and_transitive_restricted_effects() {
+        for (annotation, required_codes) in [
+            ("noalloc", &["J0600"][..]),
+            ("realtime", &["J0610", "J0611"][..]),
+            ("compute", &["J0620", "J0621", "J0622"][..]),
+        ] {
+            let mut sources = SourceManager::new();
+            let id = sources.add("crypto-constraints.jdn", format!(
+                "module test; fn entropy(output: write Slice<UInt8>) -> Int32 {{ return crypto_random_bytes_exact(output) }} @{annotation} fn direct(output: write Slice<UInt8>) -> Int32 {{ return crypto_random_bytes_exact(output) }} @{annotation} fn transitive(output: write Slice<UInt8>) -> Int32 {{ return entropy(output) }}",
+            )).expect("source");
+            let source = sources.get(id).expect("source");
+            let lexed = lex(source);
+            let parsed = parse(source, &lexed.tokens);
+            assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+            let resolution = resolve(source, &parsed.file);
+            assert!(!resolution.has_errors(), "{:?}", resolution.diagnostics);
+            let checked = check_types(source, &parsed.file, &resolution);
+            assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+            let lowered = lower_hir(source, &parsed.file, &resolution, &checked);
+            assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+            let effects = infer_effects(&lowered.module, &resolution, &checked.types);
+            let errors = if annotation == "compute" {
+                check_compute_constraints(&lowered.module, &effects, &checked.types)
+            } else {
+                check_effect_constraints(&lowered.module, &effects)
+            };
+            for name in ["direct", "transitive"] {
+                for code in required_codes {
+                    assert!(
+                        errors
+                            .iter()
+                            .any(|error| error.code == *code && error.message.contains(name)),
+                        "{annotation}/{name}/{code}: {errors:?}"
+                    );
+                }
+            }
+            assert!(
+                errors
+                    .iter()
+                    .all(|error| !matches!(error.code, "J0601" | "J0612" | "J0623")),
+                "reviewed safe boundary must not become unknown FFI: {errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn crypto_password_exact_has_conservative_directional_and_transitive_effects() {
+        for (builtin, arguments, writes_output) in [
+            ("crypto_sha256_exact", "input, output", true),
+            ("crypto_hmac_sha256_exact", "input, input, output", true),
+            (
+                "crypto_password_pbkdf2_sha256_v1_exact",
+                "input, input, output",
+                true,
+            ),
+            (
+                "crypto_password_scrypt_dotaznik_v1_exact",
+                "input, input, output",
+                true,
+            ),
+            ("crypto_equal_32_exact", "input, input", false),
+        ] {
+            let mut sources = SourceManager::new();
+            let id = sources.add("crypto-password-effects.jdn", format!(
+                "module test; fn primitive(input: read Slice<UInt8>, output: write Slice<UInt8>) -> Int32 {{ return {builtin}({arguments}) }} fn wrapper(input: read Slice<UInt8>, output: write Slice<UInt8>) -> Int32 {{ return primitive(input, output) }}",
+            )).expect("source");
+            let source = sources.get(id).expect("source");
+            let lexed = lex(source);
+            let parsed = parse(source, &lexed.tokens);
+            assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+            let resolution = resolve(source, &parsed.file);
+            assert!(!resolution.has_errors(), "{:?}", resolution.diagnostics);
+            let checked = check_types(source, &parsed.file, &resolution);
+            assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+            let lowered = lower_hir(source, &parsed.file, &resolution, &checked);
+            assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+            let effects = infer_effects(&lowered.module, &resolution, &checked.types);
+            for name in ["primitive", "wrapper"] {
+                let summary = effects
+                    .functions
+                    .iter()
+                    .find(|function| function.name == name)
+                    .expect("summary");
+                for effect in [
+                    EffectKind::Read,
+                    EffectKind::Allocate,
+                    EffectKind::Io,
+                    EffectKind::Blocking,
+                ] {
+                    assert!(
+                        summary.inferred.contains(effect),
+                        "{builtin}/{name}: {summary:?}"
+                    );
+                }
+                assert_eq!(
+                    summary.inferred.contains(EffectKind::Write),
+                    writes_output,
+                    "{builtin}/{name}: {summary:?}"
+                );
+                assert!(
+                    !summary.inferred.contains(EffectKind::Unsafe),
+                    "{summary:?}"
+                );
+                if name == "primitive" {
+                    assert_eq!(summary.direct.contains(EffectKind::Write), writes_output);
+                    assert!(summary.direct.contains(EffectKind::Read));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn crypto_password_exact_rejects_direct_and_transitive_restricted_effects() {
+        for (builtin, arguments) in [
+            ("crypto_sha256_exact", "input, output"),
+            ("crypto_hmac_sha256_exact", "input, input, output"),
+            (
+                "crypto_password_pbkdf2_sha256_v1_exact",
+                "input, input, output",
+            ),
+            (
+                "crypto_password_scrypt_dotaznik_v1_exact",
+                "input, input, output",
+            ),
+            ("crypto_equal_32_exact", "input, input"),
+        ] {
+            for (annotation, required_codes) in [
+                ("noalloc", &["J0600"][..]),
+                ("realtime", &["J0610", "J0611"][..]),
+                ("compute", &["J0620", "J0621", "J0622"][..]),
+            ] {
+                let mut sources = SourceManager::new();
+                let id = sources.add("crypto-password-constraints.jdn", format!(
+                    "module test; fn primitive(input: read Slice<UInt8>, output: write Slice<UInt8>) -> Int32 {{ return {builtin}({arguments}) }} @{annotation} fn direct(input: read Slice<UInt8>, output: write Slice<UInt8>) -> Int32 {{ return {builtin}({arguments}) }} @{annotation} fn transitive(input: read Slice<UInt8>, output: write Slice<UInt8>) -> Int32 {{ return primitive(input, output) }}",
+                )).expect("source");
+                let source = sources.get(id).expect("source");
+                let lexed = lex(source);
+                let parsed = parse(source, &lexed.tokens);
+                assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+                let resolution = resolve(source, &parsed.file);
+                assert!(!resolution.has_errors(), "{:?}", resolution.diagnostics);
+                let checked = check_types(source, &parsed.file, &resolution);
+                assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+                let lowered = lower_hir(source, &parsed.file, &resolution, &checked);
+                assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+                let effects = infer_effects(&lowered.module, &resolution, &checked.types);
+                let errors = if annotation == "compute" {
+                    check_compute_constraints(&lowered.module, &effects, &checked.types)
+                } else {
+                    check_effect_constraints(&lowered.module, &effects)
+                };
+                for name in ["direct", "transitive"] {
+                    for code in required_codes {
+                        assert!(
+                            errors
+                                .iter()
+                                .any(|error| error.code == *code && error.message.contains(name)),
+                            "{builtin}/{annotation}/{name}/{code}: {errors:?}"
+                        );
+                    }
+                }
+                assert!(
+                    errors
+                        .iter()
+                        .all(|error| !matches!(error.code, "J0601" | "J0612" | "J0623")),
+                    "reviewed boundary is safe, not unknown FFI: {errors:?}"
+                );
+            }
+        }
+    }
+
+    fn filesystem_effect_cases() -> [(&'static str, &'static str, &'static str); 11] {
+        [
+            (
+                "filesystem_root_open_exact",
+                "input: read Slice<UInt8>, identity: read Slice<UInt8>, output: write Slice<UInt8>, diagnostic: write Slice<UInt8>",
+                "input, identity, output, diagnostic",
+            ),
+            (
+                "filesystem_upload_begin_exact",
+                "handle: UInt64, input: read Slice<UInt8>, length: UInt64, output: write Slice<UInt8>, diagnostic: write Slice<UInt8>",
+                "handle, input, length, output, diagnostic",
+            ),
+            (
+                "filesystem_upload_write_exact",
+                "handle: UInt64, input: read Slice<UInt8>, diagnostic: write Slice<UInt8>",
+                "handle, input, diagnostic",
+            ),
+            (
+                "filesystem_upload_seal",
+                "handle: UInt64, length: UInt64, diagnostic: write Slice<UInt8>",
+                "handle, length, diagnostic",
+            ),
+            (
+                "filesystem_upload_publish_exact",
+                "handle: UInt64, input: read Slice<UInt8>, diagnostic: write Slice<UInt8>",
+                "handle, input, diagnostic",
+            ),
+            (
+                "filesystem_upload_abort",
+                "handle: UInt64, diagnostic: write Slice<UInt8>",
+                "handle, diagnostic",
+            ),
+            (
+                "filesystem_upload_close",
+                "handle: UInt64, diagnostic: write Slice<UInt8>",
+                "handle, diagnostic",
+            ),
+            (
+                "filesystem_root_close",
+                "handle: UInt64, diagnostic: write Slice<UInt8>",
+                "handle, diagnostic",
+            ),
+            (
+                "filesystem_read_open_exact",
+                "handle: UInt64, path: read Slice<UInt8>, reader: write Slice<UInt8>, size: write Slice<UInt8>, diagnostic: write Slice<UInt8>",
+                "handle, path, reader, size, diagnostic",
+            ),
+            (
+                "filesystem_read_at_exact",
+                "handle: UInt64, offset: UInt64, output: write Slice<UInt8>, count: write Slice<UInt8>, diagnostic: write Slice<UInt8>",
+                "handle, offset, output, count, diagnostic",
+            ),
+            (
+                "filesystem_read_close",
+                "handle: UInt64, diagnostic: write Slice<UInt8>",
+                "handle, diagnostic",
+            ),
+        ]
+    }
+
+    #[test]
+    fn filesystem_calls_have_conservative_direct_and_transitive_effects() {
+        for (builtin, declaration, arguments) in filesystem_effect_cases() {
+            let mut sources = SourceManager::new();
+            let id = sources.add("filesystem-effects.jdn", format!(
+                "module test; fn primitive({declaration}) -> Int32 {{ return {builtin}({arguments}) }} fn wrapper({declaration}) -> Int32 {{ return primitive({arguments}) }}",
+            )).expect("source");
+            let source = sources.get(id).expect("source");
+            let lexed = lex(source);
+            let parsed = parse(source, &lexed.tokens);
+            assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+            let resolution = resolve(source, &parsed.file);
+            assert!(!resolution.has_errors(), "{:?}", resolution.diagnostics);
+            let checked = check_types(source, &parsed.file, &resolution);
+            assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+            let lowered = lower_hir(source, &parsed.file, &resolution, &checked);
+            assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+            let effects = infer_effects(&lowered.module, &resolution, &checked.types);
+            let expected = [
+                EffectKind::Read,
+                EffectKind::Write,
+                EffectKind::Allocate,
+                EffectKind::Io,
+                EffectKind::Blocking,
+            ];
+            for name in ["primitive", "wrapper"] {
+                let summary = effects
+                    .functions
+                    .iter()
+                    .find(|function| function.name == name)
+                    .expect("summary");
+                assert_eq!(
+                    summary.inferred.iter().collect::<Vec<_>>(),
+                    expected,
+                    "{builtin}/{name}"
+                );
+                if name == "primitive" {
+                    assert_eq!(
+                        summary.direct.iter().collect::<Vec<_>>(),
+                        expected,
+                        "{builtin}/direct"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn filesystem_calls_reject_direct_and_transitive_restricted_effects() {
+        for (builtin, declaration, arguments) in filesystem_effect_cases() {
+            for (annotation, required_codes) in [
+                ("noalloc", &["J0600"][..]),
+                ("realtime", &["J0610", "J0611"][..]),
+                ("compute", &["J0620", "J0621", "J0622"][..]),
+            ] {
+                let mut sources = SourceManager::new();
+                let id = sources.add("filesystem-constraints.jdn", format!(
+                    "module test; fn primitive({declaration}) -> Int32 {{ return {builtin}({arguments}) }} @{annotation} fn direct({declaration}) -> Int32 {{ return {builtin}({arguments}) }} @{annotation} fn transitive({declaration}) -> Int32 {{ return primitive({arguments}) }}",
+                )).expect("source");
+                let source = sources.get(id).expect("source");
+                let lexed = lex(source);
+                let parsed = parse(source, &lexed.tokens);
+                assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+                let resolution = resolve(source, &parsed.file);
+                assert!(!resolution.has_errors(), "{:?}", resolution.diagnostics);
+                let checked = check_types(source, &parsed.file, &resolution);
+                assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+                let lowered = lower_hir(source, &parsed.file, &resolution, &checked);
+                assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+                let effects = infer_effects(&lowered.module, &resolution, &checked.types);
+                let errors = if annotation == "compute" {
+                    check_compute_constraints(&lowered.module, &effects, &checked.types)
+                } else {
+                    check_effect_constraints(&lowered.module, &effects)
+                };
+                for name in ["direct", "transitive"] {
+                    for code in required_codes {
+                        assert!(
+                            errors
+                                .iter()
+                                .any(|error| error.code == *code && error.message.contains(name)),
+                            "{builtin}/{annotation}/{name}/{code}: {errors:?}"
+                        );
+                    }
+                }
+                assert!(
+                    errors
+                        .iter()
+                        .all(|error| !matches!(error.code, "J0601" | "J0612" | "J0623")),
+                    "safe FS calls cannot become unknown FFI: {errors:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn postgres_calls_have_conservative_direct_and_transitive_effects() {
+        for (builtin, declaration, arguments) in [
+            (
+                "postgres_connect_start_exact",
+                "input: read Slice<UInt8>, timeout: UInt32, output: write Slice<UInt8>",
+                "input, timeout, output",
+            ),
+            ("postgres_connect_poll", "handle: UInt64", "handle"),
+            (
+                "postgres_query_start_exact",
+                "handle: UInt64, input: read Slice<UInt8>, params: read Slice<UInt8>, timeout: UInt32",
+                "handle, input, params, timeout",
+            ),
+            (
+                "postgres_query_poll_exact",
+                "handle: UInt64, output: write Slice<UInt8>, meta: write Slice<UInt8>",
+                "handle, output, meta",
+            ),
+            (
+                "postgres_transaction_start",
+                "handle: UInt64, action: UInt8, timeout: UInt32",
+                "handle, action, timeout",
+            ),
+            ("postgres_connection_close", "handle: UInt64", "handle"),
+        ] {
+            let mut sources = SourceManager::new();
+            let id = sources.add("postgres-effects.jdn", format!(
+                "module test; fn primitive({declaration}) -> Int32 {{ return {builtin}({arguments}) }} fn wrapper({declaration}) -> Int32 {{ return primitive({arguments}) }}",
+            )).expect("source");
+            let source = sources.get(id).expect("source");
+            let lexed = lex(source);
+            let parsed = parse(source, &lexed.tokens);
+            assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+            let resolution = resolve(source, &parsed.file);
+            assert!(!resolution.has_errors(), "{:?}", resolution.diagnostics);
+            let checked = check_types(source, &parsed.file, &resolution);
+            assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+            let lowered = lower_hir(source, &parsed.file, &resolution, &checked);
+            assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+            let effects = infer_effects(&lowered.module, &resolution, &checked.types);
+            let expected = [
+                EffectKind::Read,
+                EffectKind::Write,
+                EffectKind::Allocate,
+                EffectKind::Io,
+                EffectKind::Blocking,
+            ];
+            for name in ["primitive", "wrapper"] {
+                let summary = effects
+                    .functions
+                    .iter()
+                    .find(|function| function.name == name)
+                    .expect("summary");
+                assert_eq!(
+                    summary.inferred.iter().collect::<Vec<_>>(),
+                    expected,
+                    "{builtin}/{name}"
+                );
+                if name == "primitive" {
+                    assert_eq!(
+                        summary.direct.iter().collect::<Vec<_>>(),
+                        expected,
+                        "{builtin}/direct"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn postgres_calls_reject_direct_and_transitive_restricted_effects() {
+        for (builtin, declaration, arguments) in [
+            (
+                "postgres_connect_start_exact",
+                "input: read Slice<UInt8>, timeout: UInt32, output: write Slice<UInt8>",
+                "input, timeout, output",
+            ),
+            ("postgres_connect_poll", "handle: UInt64", "handle"),
+            (
+                "postgres_query_start_exact",
+                "handle: UInt64, input: read Slice<UInt8>, params: read Slice<UInt8>, timeout: UInt32",
+                "handle, input, params, timeout",
+            ),
+            (
+                "postgres_query_poll_exact",
+                "handle: UInt64, output: write Slice<UInt8>, meta: write Slice<UInt8>",
+                "handle, output, meta",
+            ),
+            (
+                "postgres_transaction_start",
+                "handle: UInt64, action: UInt8, timeout: UInt32",
+                "handle, action, timeout",
+            ),
+            ("postgres_connection_close", "handle: UInt64", "handle"),
+        ] {
+            for (annotation, required_codes) in [
+                ("noalloc", &["J0600"][..]),
+                ("realtime", &["J0610", "J0611"][..]),
+                ("compute", &["J0620", "J0621", "J0622"][..]),
+            ] {
+                let mut sources = SourceManager::new();
+                let id = sources.add("postgres-constraints.jdn", format!(
+                    "module test; fn primitive({declaration}) -> Int32 {{ return {builtin}({arguments}) }} @{annotation} fn direct({declaration}) -> Int32 {{ return {builtin}({arguments}) }} @{annotation} fn transitive({declaration}) -> Int32 {{ return primitive({arguments}) }}",
+                )).expect("source");
+                let source = sources.get(id).expect("source");
+                let lexed = lex(source);
+                let parsed = parse(source, &lexed.tokens);
+                assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+                let resolution = resolve(source, &parsed.file);
+                assert!(!resolution.has_errors(), "{:?}", resolution.diagnostics);
+                let checked = check_types(source, &parsed.file, &resolution);
+                assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+                let lowered = lower_hir(source, &parsed.file, &resolution, &checked);
+                assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+                let effects = infer_effects(&lowered.module, &resolution, &checked.types);
+                let errors = if annotation == "compute" {
+                    check_compute_constraints(&lowered.module, &effects, &checked.types)
+                } else {
+                    check_effect_constraints(&lowered.module, &effects)
+                };
+                for name in ["direct", "transitive"] {
+                    for code in required_codes {
+                        assert!(
+                            errors
+                                .iter()
+                                .any(|error| error.code == *code && error.message.contains(name)),
+                            "{builtin}/{annotation}/{name}/{code}: {errors:?}"
+                        );
+                    }
+                }
+                assert!(
+                    errors
+                        .iter()
+                        .all(|error| !matches!(error.code, "J0601" | "J0612" | "J0623")),
+                    "safe PG calls cannot become unknown FFI: {errors:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_io_builtins_remain_conservative_and_blocking() {
+        let mut sources = SourceManager::new();
+        let id = sources.add("io.jdn", r#"
+            fn send(s: UIntSize, b: read Slice<UInt8>) -> UIntSize { return net_tcp_send_all(s, b) }
+            fn prefix(s: UIntSize, b: read Slice<UInt8>) -> UIntSize { return net_tcp_send_all_prefix(s, b, s) }
+            fn read_file(p: read Slice<UInt8>, n: UIntSize, b: write Slice<UInt8>) -> UIntSize { return file_read_at_path(p, n, n, b) }
+            fn save() -> Bool { return app_state_save_atomic_if_revision("tmp", "out", 1u64) }
+        "#).unwrap();
+        let source = sources.get(id).unwrap();
+        let parsed = parse(source, &lex(source).tokens);
+        assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+        let resolution = resolve(source, &parsed.file);
+        let checked = check_types(source, &parsed.file, &resolution);
+        assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+        let lowered = lower_hir(source, &parsed.file, &resolution, &checked);
+        assert!(lowered.diagnostics.is_empty(), "{:?}", lowered.diagnostics);
+        let effects = infer_effects(&lowered.module, &resolution, &checked.types);
+        assert_eq!(effects.functions.len(), 4);
+        for function in effects.functions {
+            for kind in [EffectKind::Io, EffectKind::Blocking, EffectKind::Unsafe] {
+                assert!(function.inferred.contains(kind), "{}", function.name);
+            }
+        }
     }
 
     #[test]

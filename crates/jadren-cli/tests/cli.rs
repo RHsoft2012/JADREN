@@ -757,6 +757,89 @@ fn builds_and_runs_host_executables_from_main() {
 }
 
 #[test]
+fn hello_typo_fails_once_before_codegen_and_recovers() {
+    let root = std::env::temp_dir().join(format!("jadren-hello-typo-{}", std::process::id()));
+    fs::create_dir(&root).expect("fresh test directory");
+    let path = root.join("hello.jdn");
+    let hello = include_str!("../../../examples/hello.jdn");
+    let invoke = |command: &str| {
+        Command::new(binary())
+            .current_dir(&root)
+            .env("JADREN_LLVM_PREFIX", root.join("missing"))
+            .args([command, "hello.jdn"])
+            .output()
+            .expect("jadren should start")
+    };
+    fs::write(&path, hello.replace("print(", "prnt(")).unwrap();
+    let mut expected = None;
+    for command in ["check", "build", "run"] {
+        let output = invoke(command);
+        let text = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{command}: {text}");
+        assert!(output.stdout.is_empty());
+        assert_eq!(text.matches("error[").count(), 1, "{text}");
+        assert!(text.contains("J0322") && text.contains("unknown function `prnt`"));
+        assert!(text.contains("hello.jdn:3:5") && text.contains("did you mean `print`?"));
+        assert!(!text.contains("JIR") && !text.contains("InferenceVariable"));
+        assert_eq!(expected.get_or_insert_with(|| text.clone()), &text);
+    }
+    let json = Command::new(binary())
+        .current_dir(&root)
+        .args(["check", "hello.jdn", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(json.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&json.stdout)
+            .matches("\"code\":\"J0322\"")
+            .count(),
+        1
+    );
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    fs::write(
+        &path,
+        hello.replace("\"Hello, Jadren\")", "\"Hello, Jadren\""),
+    )
+    .unwrap();
+    let output = invoke("check");
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        text.contains("J0104") && text.contains("hello.jdn:3:26"),
+        "{text}"
+    );
+    fs::write(&path, hello).unwrap();
+    assert!(invoke("check").status.success());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_toolchain_rejects_an_incomplete_explicit_prefix() {
+    let missing = std::env::temp_dir().join(format!("jadren-no-llvm-{}", std::process::id()));
+    let output = Command::new(binary())
+        .env("JADREN_LLVM_PREFIX", &missing)
+        .env("LLVM_SYS_221_PREFIX", env!("CARGO_MANIFEST_DIR"))
+        .arg("doctor")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    let message = String::from_utf8(output.stderr).unwrap();
+    for part in [
+        "clang.exe",
+        "lld-link.exe",
+        "llvm-dlltool.exe",
+        "LLVM-22.1.8-win64.exe",
+        "JADREN_LLVM_PREFIX",
+        "doctor",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert!(message.contains(&missing.to_string_lossy().to_string()));
+    assert!(!message.contains("bootstrap-llvm"));
+}
+
+#[test]
 fn checks_hello_world() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/hello.jdn");
     let output = Command::new(binary())
@@ -1710,19 +1793,35 @@ fn emits_lossless_parser_tour_syntax() {
 }
 
 #[test]
-fn checks_parser_tour() {
+fn checks_parser_tour_with_the_missing_load_definition() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/parser-tour.jdn");
     let output = Command::new(binary())
         .arg("check")
-        .arg(path)
+        .arg(&path)
         .output()
         .expect("jadren should start");
+    // The parser/formatter snapshot deliberately contains only four items.
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(diagnostic.contains("J0322") && diagnostic.contains("unknown function `load`"));
+    let complete = std::env::temp_dir().join(format!("jadren-tour-{}.jdn", std::process::id()));
+    let mut source = fs::read_to_string(path).unwrap();
+    source.push_str(
+        "\nfn load(value: Position) -> LoadResult<Position, String> { return Ok(value) }\n",
+    );
+    fs::write(&complete, source).unwrap();
+    let output = Command::new(binary())
+        .arg("check")
+        .arg(&complete)
+        .output()
+        .expect("jadren should start");
+    fs::remove_file(complete).unwrap();
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("4 top-level items"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("5 top-level items"));
 }
 
 #[test]

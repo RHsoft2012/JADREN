@@ -1524,8 +1524,31 @@ extern "C" {
     }
 
     #[test]
-    fn check_profile_allows_non_codegen_external_while_debug_requires_jir() {
-        let source = "module test; fn run() { unknown(1) }";
+    fn unknown_calls_fail_before_lowering_in_all_profiles() {
+        for profile in [
+            BuildProfile::Check,
+            BuildProfile::Debug,
+            BuildProfile::Release,
+        ] {
+            let mut session = CompilerSession::new(CompilerConfig {
+                profile,
+                ..CompilerConfig::default()
+            });
+            let id = session
+                .add_source("test.jdn", "module test; fn run() { unknown(1) }")
+                .expect("source should fit");
+            let output = session.check(id).expect("source should exist");
+            assert!(output.has_errors());
+            assert_eq!(output.diagnostics.len(), 1);
+            assert_eq!(output.diagnostics[0].code, "J0322");
+            let artifacts = output.artifacts.expect("artifacts");
+            assert!(artifacts.hir.is_none() && artifacts.mir.is_none() && artifacts.jir.is_none());
+        }
+    }
+
+    #[test]
+    fn check_profile_allows_unconstrained_none_while_debug_requires_jir() {
+        let source = "module test; fn run() { let value = None }";
         let mut checking = CompilerSession::new(CompilerConfig::default());
         let id = checking
             .add_source("check.jdn", source)

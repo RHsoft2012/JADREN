@@ -4528,7 +4528,7 @@ mod tests {
                 "method":"initialize",
                 "params":{
                     "processId":1234,
-                    "rootUri":"file:///D:/JADREN-PROGRAMS/WINDOWS-DESKTOP-LAB",
+                    "rootUri":"file:///C:/work/desktop-sample",
                     "capabilities":{
                         "workspace":{"configuration":true},
                         "textDocument":{
@@ -4537,8 +4537,8 @@ mod tests {
                         }
                     },
                     "workspaceFolders":[{
-                        "uri":"file:///D:/JADREN-PROGRAMS/WINDOWS-DESKTOP-LAB",
-                        "name":"WINDOWS-DESKTOP-LAB"
+                        "uri":"file:///C:/work/desktop-sample",
+                        "name":"desktop-sample"
                     }]
                 }
             })),

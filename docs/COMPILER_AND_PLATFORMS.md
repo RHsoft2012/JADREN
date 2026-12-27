@@ -54,7 +54,7 @@ the stated workload; it is not a blanket platform-support or performance claim.
 
 | Area | Platform and target | Highest verified state | Bounded scope |
 | --- | --- | --- | --- |
-| Compiler CLI and developer ZIP | Windows x86-64 | Executed | Clean extraction and CLI command smoke; public package remains manifest-verified `signed-local`, while local developer copies may be self-signed. |
+| Compiler CLI and developer ZIP | Windows x86-64 | Executed | The preview.14 ZIP passed `check` without a separate LLVM installation and `build` and `run` with LLVM 22.1.8. The ZIP and installer use a self-signed owner certificate. Testing on a fresh Windows installation remains open. |
 | Windows desktop preview | Windows x86-64 | Executed | `examples/windows-desktop-preview.jdn` built to a Windows GUI PE, opened a native rounded Win32 window, and its source-defined coloured rounded button changed visible state; bounded direct UI functions, not a general GUI toolkit. |
 | Native animation | Windows x86-64 baseline/AVX2 | Executed | Safe baseline fallback and numerical parity; no universal FPS claim. |
 | Native animation | Physical Android ARM64 with NEON artifact | Executed | ABI, sample, angle and checksum smoke on three recorded device classes; no FPS, sustained thermal or broad device-support claim. |

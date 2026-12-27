@@ -144,6 +144,51 @@ struct CallTargets {
 
 fn borrowed_runtime_argument_capability(name: &str, index: usize) -> Option<Capability> {
     match name {
+        "crypto_random_bytes_exact" if index == 0 => Some(Capability::Write),
+        "crypto_sha256_exact" if index == 0 => Some(Capability::Read),
+        "crypto_sha256_exact" if index == 1 => Some(Capability::Write),
+        "crypto_hmac_sha256_exact"
+        | "crypto_password_pbkdf2_sha256_v1_exact"
+        | "crypto_password_scrypt_dotaznik_v1_exact"
+            if index < 2 =>
+        {
+            Some(Capability::Read)
+        }
+        "crypto_hmac_sha256_exact"
+        | "crypto_password_pbkdf2_sha256_v1_exact"
+        | "crypto_password_scrypt_dotaznik_v1_exact"
+            if index == 2 =>
+        {
+            Some(Capability::Write)
+        }
+        "crypto_equal_32_exact" if index < 2 => Some(Capability::Read),
+        "postgres_connect_start_exact" if index == 0 => Some(Capability::Read),
+        "postgres_connect_start_exact" if index == 2 => Some(Capability::Write),
+        "postgres_query_start_exact" if matches!(index, 1 | 2) => Some(Capability::Read),
+        "postgres_query_poll_exact" if matches!(index, 1 | 2) => Some(Capability::Write),
+        "filesystem_root_open_exact" if matches!(index, 0 | 1) => Some(Capability::Read),
+        "filesystem_root_open_exact" if matches!(index, 2 | 3) => Some(Capability::Write),
+        "filesystem_read_open_exact" if index == 1 => Some(Capability::Read),
+        "filesystem_read_open_exact" if matches!(index, 2..=4) => Some(Capability::Write),
+        "filesystem_read_at_exact" if matches!(index, 2..=4) => Some(Capability::Write),
+        "filesystem_read_close" if index == 1 => Some(Capability::Write),
+        "filesystem_upload_begin_exact" if index == 1 => Some(Capability::Read),
+        "filesystem_upload_begin_exact" if matches!(index, 3 | 4) => Some(Capability::Write),
+        "filesystem_upload_write_exact" | "filesystem_upload_publish_exact" if index == 1 => {
+            Some(Capability::Read)
+        }
+        "filesystem_upload_write_exact"
+        | "filesystem_upload_seal"
+        | "filesystem_upload_publish_exact"
+            if index == 2 =>
+        {
+            Some(Capability::Write)
+        }
+        "filesystem_upload_abort" | "filesystem_upload_close" | "filesystem_root_close"
+            if index == 1 =>
+        {
+            Some(Capability::Write)
+        }
         "site_server_start_with_webroot" if index == 1 => Some(Capability::Read),
         "ui_set_input_text_exact" if index == 1 => Some(Capability::Read),
         "buffer_slice" if index == 0 => Some(Capability::Read),
@@ -4842,6 +4887,45 @@ impl<'a, 'types> FunctionLowerer<'a, 'types> {
                             continue;
                         }
                         if is_borrowed_runtime_argument(name, index) {
+                            if matches!(
+                                name,
+                                "crypto_random_bytes_exact"
+                                    | "crypto_sha256_exact"
+                                    | "crypto_hmac_sha256_exact"
+                                    | "crypto_password_pbkdf2_sha256_v1_exact"
+                                    | "crypto_password_scrypt_dotaznik_v1_exact"
+                                    | "crypto_equal_32_exact"
+                                    | "postgres_connect_start_exact"
+                                    | "postgres_query_start_exact"
+                                    | "postgres_query_poll_exact"
+                                    | "filesystem_root_open_exact"
+                                    | "filesystem_upload_begin_exact"
+                                    | "filesystem_upload_write_exact"
+                                    | "filesystem_upload_seal"
+                                    | "filesystem_upload_publish_exact"
+                                    | "filesystem_upload_abort"
+                                    | "filesystem_upload_close"
+                                    | "filesystem_root_close"
+                                    | "filesystem_read_open_exact"
+                                    | "filesystem_read_at_exact"
+                                    | "filesystem_read_close"
+                            ) {
+                                let Some(capability) =
+                                    borrowed_runtime_argument_capability(name, index)
+                                else {
+                                    self.errors.push(self.error(
+                                        Some(argument.span),
+                                        "crypto byte argument has no registered capability",
+                                    ));
+                                    return None;
+                                };
+                                lowered_arguments.push(self.lower_crypto_byte_view_call_argument(
+                                    argument,
+                                    capability,
+                                    instructions,
+                                )?);
+                                continue;
+                            }
                             let inner = match self.type_table.semantic.kind(argument.ty).cloned() {
                                 Some(TypeKind::Capability { inner, .. }) => inner,
                                 Some(TypeKind::Array { element, .. }) => {
@@ -6337,6 +6421,121 @@ impl<'a, 'types> FunctionLowerer<'a, 'types> {
             alignment: 4,
             volatile: false,
         })
+    }
+
+    /// Reviewed crypto providers borrow bytes, never a Buffer descriptor.
+    /// A source `write Buffer` parameter carries a descriptor pointer, so
+    /// adapt that one source representation to the existing exact byte view.
+    fn lower_crypto_byte_view_call_argument(
+        &mut self,
+        argument: &MirOperand,
+        capability: Capability,
+        instructions: &mut Vec<Instruction>,
+    ) -> Option<ValueId> {
+        let byte = self.type_table.semantic.core().uint8;
+        let slice = self.type_table.semantic.intern(TypeKind::Slice(byte));
+        let expected = self.type_table.semantic.intern(TypeKind::Capability {
+            capability,
+            inner: slice,
+        });
+        let Some(TypeKind::Capability {
+            capability: Capability::Write,
+            inner,
+        }) = self.type_table.semantic.kind(argument.ty).cloned()
+        else {
+            return self.lower_call_argument(argument, Some(expected), instructions);
+        };
+        if !matches!(
+            self.type_table.semantic.kind(inner),
+            Some(TypeKind::Buffer(_))
+        ) {
+            return self.lower_call_argument(argument, Some(expected), instructions);
+        }
+        let descriptor_pointer = self.lower_required_operand(argument, instructions)?;
+        let descriptor_ty = self.type_table.lower(inner, Some(argument.span)).ok()?;
+        let Some(Type::Struct { fields }) = self.type_table.types.get(descriptor_ty.index()) else {
+            self.errors.push(self.error(
+                Some(argument.span),
+                "crypto Buffer argument has no descriptor layout",
+            ));
+            return None;
+        };
+        let fields = fields.clone();
+        if fields.len() != 3 {
+            self.errors.push(self.error(
+                Some(argument.span),
+                "crypto Buffer descriptor must carry data, length and capacity",
+            ));
+            return None;
+        }
+        let descriptor = self.new_value();
+        instructions.push(Instruction {
+            result: Some(TypedValue {
+                value: descriptor,
+                ty: descriptor_ty,
+            }),
+            kind: InstructionKind::Load {
+                pointer: descriptor_pointer,
+                alignment: 1,
+                volatile: false,
+            },
+            span: Some(argument.span),
+        });
+        let data = self.new_value();
+        instructions.push(Instruction {
+            result: Some(TypedValue {
+                value: data,
+                ty: fields[0],
+            }),
+            kind: InstructionKind::ExtractValue {
+                aggregate: descriptor,
+                index: 0,
+            },
+            span: Some(argument.span),
+        });
+        let length = self.new_value();
+        instructions.push(Instruction {
+            result: Some(TypedValue {
+                value: length,
+                ty: fields[1],
+            }),
+            kind: InstructionKind::ExtractValue {
+                aggregate: descriptor,
+                index: 1,
+            },
+            span: Some(argument.span),
+        });
+        let byte_ty = self.type_table.lower(byte, Some(argument.span)).ok()?;
+        let generic_data_ty = self.type_table.pointer(byte_ty, AddressSpace::Generic);
+        let normalized_data = self.new_value();
+        instructions.push(Instruction {
+            result: Some(TypedValue {
+                value: normalized_data,
+                ty: generic_data_ty,
+            }),
+            kind: InstructionKind::Cast {
+                op: CastOp::PointerCast,
+                value: data,
+                target: generic_data_ty,
+            },
+            span: Some(argument.span),
+        });
+        let view_ty = self
+            .type_table
+            .lower_borrow_capability(slice, false, Some(argument.span))
+            .ok()?;
+        let view = self.new_value();
+        instructions.push(Instruction {
+            result: Some(TypedValue {
+                value: view,
+                ty: view_ty,
+            }),
+            kind: InstructionKind::Aggregate {
+                elements: vec![normalized_data, length],
+            },
+            span: Some(argument.span),
+        });
+        Some(view)
     }
 
     fn lower_call_argument(
@@ -14269,6 +14468,1121 @@ mod tests {
             jir.types[import.result.index()],
             crate::Type::Bool
         ));
+    }
+
+    fn lower_crypto_random_exact_source(text: &str) -> crate::Module {
+        let mut sources = SourceManager::new();
+        let id = sources.add("crypto-random.jdn", text).expect("source");
+        let source = sources.get(id).expect("source");
+        let lexed = lex(source);
+        let parsed = parse(source, &lexed.tokens);
+        assert!(!parsed.has_errors(), "{:?}", parsed.diagnostics);
+        let resolved = resolve(source, &parsed.file);
+        assert!(!resolved.has_errors(), "{:?}", resolved.diagnostics);
+        let checked = check_types(source, &parsed.file, &resolved);
+        assert!(!checked.has_errors(), "{:?}", checked.diagnostics);
+        let hir = lower_hir(source, &parsed.file, &resolved, &checked);
+        assert!(hir.diagnostics.is_empty(), "{:?}", hir.diagnostics);
+        let mut mir = lower_mir(&hir.module, &checked.types);
+        assert!(jadren_mir::verify_mir(&mir, &checked.types).is_empty());
+        assert!(jadren_mir::analyze_moves(&mir).is_empty());
+        infer_lifetimes(&mut mir);
+        assert!(
+            jadren_mir::analyze_borrows(&mir, &checked.types).is_empty(),
+            "{:?}",
+            jadren_mir::analyze_borrows(&mir, &checked.types)
+        );
+        materialize_returns(&mut mir, &checked.types);
+        elaborate_region_cleanup(&mut mir);
+        elaborate_drops(&mut mir, &checked.types);
+        let jir = lower_from_mir(&mir, &checked.types, LowerOptions::default())
+            .expect("reviewed entropy call must lower through verified MIR");
+        assert!(crate::verify(&jir).is_empty(), "{:?}", crate::verify(&jir));
+        jir
+    }
+
+    fn crypto_random_exact_call_count(module: &crate::Module) -> usize {
+        let import = module
+            .functions
+            .iter()
+            .find(|function| function.name == "crypto_random_bytes_exact")
+            .expect("entropy import");
+        module
+            .functions
+            .iter()
+            .flat_map(|function| &function.blocks)
+            .flat_map(|block| &block.instructions)
+            .filter(|instruction| {
+                matches!(
+                    instruction.kind,
+                    crate::InstructionKind::Call { function, .. } if function == import.id
+                )
+            })
+            .count()
+    }
+
+    #[test]
+    fn crypto_random_exact_has_one_deterministic_directional_import_for_all_views() {
+        let source = "module test; fn slice(output: write Slice<UInt8>) -> Int32 { return crypto_random_bytes_exact(output) } fn buffer(output: write Buffer<UInt8>) -> Int32 { return crypto_random_bytes_exact(output) } fn owning_buffer(output: Buffer<UInt8>) -> Int32 { return crypto_random_bytes_exact(output) } fn window(output: write Buffer<UInt8>) -> Int32 { return crypto_random_bytes_exact(buffer_slice_write(output, 1usize, 2usize)) } fn main() -> Int32 { var one: [UInt8; 1] = [0u8]; var four: [UInt8; 4] = [0u8, 0u8, 0u8, 0u8]; let first: Int32 = crypto_random_bytes_exact(one); let second: Int32 = crypto_random_bytes_exact(four); return first + second }";
+        let jir = lower_crypto_random_exact_source(source);
+        assert_eq!(
+            jir.to_text(),
+            lower_crypto_random_exact_source(source).to_text()
+        );
+        let imports: Vec<_> = jir
+            .functions
+            .iter()
+            .filter(|function| function.name == "crypto_random_bytes_exact")
+            .collect();
+        assert_eq!(
+            imports.len(),
+            1,
+            "array lengths and storage kind must not specialize the ABI"
+        );
+        let import = imports[0];
+        assert_eq!(import.linkage, crate::Linkage::Import);
+        assert_eq!(import.parameters.len(), 1);
+        let Type::Struct { fields } = &jir.types[import.parameters[0].ty.index()] else {
+            panic!("entropy argument must be the existing two-field borrowed view")
+        };
+        assert_eq!(fields.len(), 2);
+        let Type::Pointer {
+            pointee,
+            address_space,
+        } = &jir.types[fields[0].index()]
+        else {
+            panic!("first borrowed view field must be a pointer")
+        };
+        assert_eq!(*address_space, crate::AddressSpace::Generic);
+        assert_eq!(
+            jir.types[pointee.index()],
+            Type::Integer {
+                signed: false,
+                bits: 8
+            }
+        );
+        assert_eq!(
+            jir.types[fields[1].index()],
+            Type::Integer {
+                signed: false,
+                bits: 64
+            }
+        );
+        assert_eq!(
+            jir.types[import.result.index()],
+            Type::Integer {
+                signed: true,
+                bits: 32
+            }
+        );
+        assert_eq!(crypto_random_exact_call_count(&jir), 6);
+        assert_eq!(
+            borrowed_runtime_argument_capability("crypto_random_bytes_exact", 0),
+            Some(Capability::Write)
+        );
+        assert_eq!(
+            borrowed_runtime_argument_capability("crypto_random_bytes_exact", 1),
+            None
+        );
+    }
+
+    #[test]
+    fn crypto_random_exact_calls_survive_each_existing_optimizer() {
+        let source = "module test; fn main() -> Int32 { var bytes: [UInt8; 1] = [0u8]; crypto_random_bytes_exact(bytes); let before: UInt8 = bytes[0]; crypto_random_bytes_exact(bytes); let after: UInt8 = bytes[0]; return before as Int32 + after as Int32 }";
+        let mut jir = lower_crypto_random_exact_source(source);
+        assert_eq!(crypto_random_exact_call_count(&jir), 2);
+        let passes: [fn(&mut crate::Module) -> crate::OptimizationStats; 8] = [
+            crate::fold_constants,
+            crate::inline_tiny_functions,
+            crate::promote_scalar_stack_slots,
+            crate::eliminate_proven_bounds_checks,
+            crate::eliminate_redundant_bounds_checks,
+            crate::eliminate_redundant_offsets,
+            crate::canonicalize_loops_and_licm,
+            crate::simplify_cfg_and_dce,
+        ];
+        for (index, pass) in passes.into_iter().enumerate() {
+            pass(&mut jir);
+            assert!(
+                crate::verify(&jir).is_empty(),
+                "pass {index}: {:?}",
+                crate::verify(&jir)
+            );
+            assert_eq!(
+                crypto_random_exact_call_count(&jir),
+                2,
+                "pass {index} must retain both effectful calls even when status is unused"
+            );
+        }
+    }
+
+    #[test]
+    fn crypto_random_exact_import_result_mismatch_is_rejected_by_verifier() {
+        let mut jir = lower_crypto_random_exact_source(
+            "module test; fn main() -> Int32 { var bytes: [UInt8; 1] = [0u8]; return crypto_random_bytes_exact(bytes) }",
+        );
+        let import_index = jir
+            .functions
+            .iter()
+            .position(|function| function.name == "crypto_random_bytes_exact")
+            .expect("entropy import");
+        let Type::Struct { fields } =
+            &jir.types[jir.functions[import_index].parameters[0].ty.index()]
+        else {
+            panic!("borrowed view type")
+        };
+        jir.functions[import_index].result = fields[1];
+        assert!(crate::verify(&jir).iter().any(|diagnostic| {
+            diagnostic
+                .message
+                .contains("call result differs from callee result type")
+        }));
+    }
+
+    #[test]
+    fn crypto_password_exact_has_one_deterministic_directional_import_for_all_views() {
+        let mut source = String::from("module test;");
+        for (index, (builtin, arguments, arity)) in [
+            ("crypto_sha256_exact", "input, output", 2usize),
+            ("crypto_hmac_sha256_exact", "input, input, output", 3),
+            (
+                "crypto_password_pbkdf2_sha256_v1_exact",
+                "input, input, output",
+                3,
+            ),
+            (
+                "crypto_password_scrypt_dotaznik_v1_exact",
+                "input, input, output",
+                3,
+            ),
+            ("crypto_equal_32_exact", "input, input", 2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for (kind, input, output) in [
+                ("slice", "read Slice<UInt8>", "write Slice<UInt8>"),
+                ("read_buffer", "read Buffer<UInt8>", "write Buffer<UInt8>"),
+                ("write_buffer", "write Buffer<UInt8>", "write Buffer<UInt8>"),
+                ("owning_buffer", "Buffer<UInt8>", "Buffer<UInt8>"),
+            ] {
+                source.push_str(&format!(" fn {kind}_{index}(input: {input}, output: {output}) -> Int32 {{ return {builtin}({arguments}) }}"));
+            }
+            let window_arguments = arguments
+                .replace("input", "buffer_slice(storage, 1usize, 2usize)")
+                .replace("output", "buffer_slice_write(destination, 1usize, 2usize)");
+            source.push_str(&format!(" fn window_{index}(storage: read Buffer<UInt8>, destination: write Buffer<UInt8>) -> Int32 {{ return {builtin}({window_arguments}) }} fn array_{index}() -> Int32 {{ var input: [UInt8; 0] = []; var output: [UInt8; 1] = [0u8]; return {builtin}({arguments}) }}"));
+            assert_eq!(borrowed_runtime_argument_capability(builtin, arity), None);
+            for argument_index in 0..arity {
+                let expected = if builtin != "crypto_equal_32_exact" && argument_index == arity - 1
+                {
+                    Capability::Write
+                } else {
+                    Capability::Read
+                };
+                assert_eq!(
+                    borrowed_runtime_argument_capability(builtin, argument_index),
+                    Some(expected)
+                );
+            }
+        }
+        let jir = lower_crypto_random_exact_source(&source);
+        assert_eq!(
+            jir.to_text(),
+            lower_crypto_random_exact_source(&source).to_text()
+        );
+        for (index, (builtin, arity)) in [
+            ("crypto_sha256_exact", 2usize),
+            ("crypto_hmac_sha256_exact", 3),
+            ("crypto_password_pbkdf2_sha256_v1_exact", 3),
+            ("crypto_password_scrypt_dotaznik_v1_exact", 3),
+            ("crypto_equal_32_exact", 2),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let imports: Vec<_> = jir
+                .functions
+                .iter()
+                .filter(|function| function.name == builtin)
+                .collect();
+            assert_eq!(
+                imports.len(),
+                1,
+                "{builtin}: source storage cannot specialize the import"
+            );
+            let import = imports[0];
+            assert_eq!(import.linkage, crate::Linkage::Import);
+            assert_eq!(import.parameters.len(), arity);
+            for parameter in &import.parameters {
+                let Type::Struct { fields } = &jir.types[parameter.ty.index()] else {
+                    panic!("canonical crypto byte view")
+                };
+                assert_eq!(fields.len(), 2);
+                let Type::Pointer {
+                    pointee,
+                    address_space,
+                } = &jir.types[fields[0].index()]
+                else {
+                    panic!("byte view data pointer")
+                };
+                assert_eq!(*address_space, crate::AddressSpace::Generic);
+                assert_eq!(
+                    jir.types[pointee.index()],
+                    Type::Integer {
+                        signed: false,
+                        bits: 8
+                    }
+                );
+                assert_eq!(
+                    jir.types[fields[1].index()],
+                    Type::Integer {
+                        signed: false,
+                        bits: 64
+                    }
+                );
+            }
+            assert_eq!(
+                jir.types[import.result.index()],
+                Type::Integer {
+                    signed: true,
+                    bits: 32
+                }
+            );
+            let call_count = jir.functions.iter().flat_map(|function| &function.blocks).flat_map(|block| &block.instructions).filter(|instruction| matches!(instruction.kind, crate::InstructionKind::Call { function, .. } if function == import.id)).count();
+            assert_eq!(call_count, 6);
+            let write_buffer = jir
+                .functions
+                .iter()
+                .find(|function| function.name == format!("write_buffer_{index}"))
+                .expect("descriptor adaptation function");
+            let instructions: Vec<_> = write_buffer
+                .blocks
+                .iter()
+                .flat_map(|block| &block.instructions)
+                .collect();
+            assert_eq!(
+                instructions
+                    .iter()
+                    .filter(|instruction| {
+                        matches!(instruction.kind, crate::InstructionKind::Load { .. })
+                            && instruction.result.is_some_and(|result| {
+                                matches!(&jir.types[result.ty.index()], Type::Struct { fields } if fields.len() == 3)
+                            })
+                    })
+                    .count(),
+                arity,
+                "read and write slots must each read the descriptor exactly once"
+            );
+            // ADR-041/042 require ordinary parameter/return stack slots.
+            // Descriptor memory must remain untouched; every other Store
+            // must target a directly created private stack slot.
+            for instruction in &instructions {
+                if let crate::InstructionKind::Store { pointer, .. } = instruction.kind {
+                    let pointer_ty = write_buffer
+                        .parameters
+                        .iter()
+                        .find(|parameter| parameter.value == pointer)
+                        .map(|parameter| parameter.ty)
+                        .or_else(|| {
+                            instructions
+                                .iter()
+                                .filter_map(|instruction| instruction.result)
+                                .find(|result| result.value == pointer)
+                                .map(|result| result.ty)
+                        })
+                        .expect("verified SSA store pointer");
+                    assert!(
+                        !matches!(&jir.types[pointer_ty.index()], Type::Pointer { pointee, .. }
+                            if matches!(&jir.types[pointee.index()], Type::Struct { fields } if fields.len() == 3)),
+                        "the adapter must not mutate either descriptor"
+                    );
+                    assert!(
+                        instructions.iter().any(|definition| {
+                            definition
+                                .result
+                                .is_some_and(|result| result.value == pointer)
+                                && matches!(
+                                    definition.kind,
+                                    crate::InstructionKind::StackAlloc { .. }
+                                )
+                        }),
+                        "every non-descriptor Store must target a direct StackAlloc parameter/return slot"
+                    );
+                }
+            }
+            assert!(
+                instructions.iter().all(|instruction| !matches!(
+                    instruction.kind,
+                    crate::InstructionKind::ExtractValue { index: 2, .. }
+                )),
+                "capacity must never be passed or consulted by the provider"
+            );
+        }
+    }
+
+    #[test]
+    fn crypto_password_exact_calls_survive_each_existing_optimizer() {
+        let source = "module test; fn run(input: read Slice<UInt8>, output: write Slice<UInt8>) -> Int32 { crypto_sha256_exact(input, output); crypto_sha256_exact(input, output); crypto_hmac_sha256_exact(input, input, output); crypto_hmac_sha256_exact(input, input, output); crypto_password_pbkdf2_sha256_v1_exact(input, input, output); crypto_password_pbkdf2_sha256_v1_exact(input, input, output); crypto_equal_32_exact(input, input); crypto_equal_32_exact(input, input); return 0 }";
+        let original = lower_crypto_random_exact_source(source);
+        let mut jir = original.clone();
+        let passes: [fn(&mut crate::Module) -> crate::OptimizationStats; 8] = [
+            crate::fold_constants,
+            crate::inline_tiny_functions,
+            crate::promote_scalar_stack_slots,
+            crate::eliminate_proven_bounds_checks,
+            crate::eliminate_redundant_bounds_checks,
+            crate::eliminate_redundant_offsets,
+            crate::canonicalize_loops_and_licm,
+            crate::simplify_cfg_and_dce,
+        ];
+        let count_calls = |module: &crate::Module| {
+            module
+                .functions
+                .iter()
+                .flat_map(|function| &function.blocks)
+                .flat_map(|block| &block.instructions)
+                .filter(|instruction| {
+                    matches!(instruction.kind, crate::InstructionKind::Call { .. })
+                })
+                .count()
+        };
+        assert_eq!(count_calls(&jir), 8);
+        let mut replay = original;
+        for (index, pass) in passes.into_iter().enumerate() {
+            pass(&mut jir);
+            pass(&mut replay);
+            assert!(
+                crate::verify(&jir).is_empty(),
+                "pass {index}: {:?}",
+                crate::verify(&jir)
+            );
+            assert_eq!(
+                count_calls(&jir),
+                8,
+                "pass {index} must retain every opaque call including unused comparison results"
+            );
+            assert_eq!(
+                jir.to_text(),
+                replay.to_text(),
+                "pass {index} must remain deterministic"
+            );
+        }
+    }
+
+    #[test]
+    fn crypto_password_exact_import_result_mismatch_is_rejected_by_verifier() {
+        for (builtin, arguments) in [
+            ("crypto_sha256_exact", "input, output"),
+            ("crypto_hmac_sha256_exact", "input, input, output"),
+            (
+                "crypto_password_pbkdf2_sha256_v1_exact",
+                "input, input, output",
+            ),
+            (
+                "crypto_password_scrypt_dotaznik_v1_exact",
+                "input, input, output",
+            ),
+            ("crypto_equal_32_exact", "input, input"),
+        ] {
+            let mut jir = lower_crypto_random_exact_source(&format!(
+                "module test; fn run(input: read Slice<UInt8>, output: write Slice<UInt8>) -> Int32 {{ return {builtin}({arguments}) }}"
+            ));
+            let import_index = jir
+                .functions
+                .iter()
+                .position(|function| function.name == builtin)
+                .expect("crypto import");
+            let Type::Struct { fields } =
+                &jir.types[jir.functions[import_index].parameters[0].ty.index()]
+            else {
+                panic!("byte view")
+            };
+            jir.functions[import_index].result = fields[1];
+            assert!(
+                crate::verify(&jir).iter().any(|error| error
+                    .message
+                    .contains("call result differs from callee result type")),
+                "{builtin}"
+            );
+        }
+    }
+
+    #[test]
+    fn postgres_calls_have_deterministic_canonical_imports_for_all_views() {
+        let calls: [(&str, &str, &[u16]); 6] = [
+            (
+                "postgres_connect_start_exact",
+                "input, timeout, output",
+                &[0, 32, 0],
+            ),
+            ("postgres_connect_poll", "handle", &[64]),
+            (
+                "postgres_query_start_exact",
+                "handle, input, input, timeout",
+                &[64, 0, 0, 32],
+            ),
+            (
+                "postgres_query_poll_exact",
+                "handle, output, meta",
+                &[64, 0, 0],
+            ),
+            (
+                "postgres_transaction_start",
+                "handle, action, timeout",
+                &[64, 8, 32],
+            ),
+            ("postgres_connection_close", "handle", &[64]),
+        ];
+        let mut source = String::from("module test;");
+        for (index, (builtin, arguments, widths)) in calls.iter().enumerate() {
+            for (kind, input, output) in [
+                ("slice", "read Slice<UInt8>", "write Slice<UInt8>"),
+                ("read_buffer", "read Buffer<UInt8>", "write Buffer<UInt8>"),
+                ("write_buffer", "write Buffer<UInt8>", "write Buffer<UInt8>"),
+                ("owning_buffer", "Buffer<UInt8>", "Buffer<UInt8>"),
+            ] {
+                source.push_str(&format!(" fn {kind}_{index}(input: {input}, output: {output}, meta: {output}, handle: UInt64, timeout: UInt32, action: UInt8) -> Int32 {{ return {builtin}({arguments}) }}"));
+            }
+            let window_arguments = arguments
+                .replace("input", "buffer_slice(storage, 1usize, 2usize)")
+                .replace("output", "buffer_slice_write(destination, 1usize, 2usize)")
+                .replace("meta", "buffer_slice_write(metadata, 1usize, 2usize)");
+            source.push_str(&format!(" fn window_{index}(storage: read Buffer<UInt8>, destination: write Buffer<UInt8>, metadata: write Buffer<UInt8>, handle: UInt64, timeout: UInt32, action: UInt8) -> Int32 {{ return {builtin}({window_arguments}) }} fn array_{index}(handle: UInt64, timeout: UInt32, action: UInt8) -> Int32 {{ var input: [UInt8; 0] = []; var output: [UInt8; 1] = [0u8]; var meta: [UInt8; 1] = [0u8]; return {builtin}({arguments}) }}"));
+            assert_eq!(
+                borrowed_runtime_argument_capability(builtin, widths.len()),
+                None
+            );
+            for (argument_index, width) in widths.iter().enumerate() {
+                let expected = if *width != 0 {
+                    None
+                } else if *builtin == "postgres_query_poll_exact"
+                    || (*builtin == "postgres_connect_start_exact" && argument_index == 2)
+                {
+                    Some(Capability::Write)
+                } else {
+                    Some(Capability::Read)
+                };
+                assert_eq!(
+                    borrowed_runtime_argument_capability(builtin, argument_index),
+                    expected,
+                    "{builtin}/{argument_index}"
+                );
+            }
+        }
+        let jir = lower_crypto_random_exact_source(&source);
+        assert_eq!(
+            jir.to_text(),
+            lower_crypto_random_exact_source(&source).to_text()
+        );
+        for (index, (builtin, _, widths)) in calls.iter().enumerate() {
+            let imports: Vec<_> = jir
+                .functions
+                .iter()
+                .filter(|function| function.name == *builtin)
+                .collect();
+            assert_eq!(
+                imports.len(),
+                1,
+                "{builtin}: storage cannot specialize an import"
+            );
+            let import = imports[0];
+            assert_eq!(import.linkage, crate::Linkage::Import);
+            assert_eq!(import.parameters.len(), widths.len());
+            assert_eq!(
+                jir.types[import.result.index()],
+                Type::Integer {
+                    signed: true,
+                    bits: 32
+                }
+            );
+            for (parameter, width) in import.parameters.iter().zip(*widths) {
+                if *width != 0 {
+                    assert_eq!(
+                        jir.types[parameter.ty.index()],
+                        Type::Integer {
+                            signed: false,
+                            bits: *width
+                        }
+                    );
+                    continue;
+                }
+                let Type::Struct { fields } = &jir.types[parameter.ty.index()] else {
+                    panic!("canonical PG byte view")
+                };
+                assert_eq!(fields.len(), 2);
+                let Type::Pointer {
+                    pointee,
+                    address_space,
+                } = &jir.types[fields[0].index()]
+                else {
+                    panic!("byte pointer")
+                };
+                assert_eq!(*address_space, crate::AddressSpace::Generic);
+                assert_eq!(
+                    jir.types[pointee.index()],
+                    Type::Integer {
+                        signed: false,
+                        bits: 8
+                    }
+                );
+                assert_eq!(
+                    jir.types[fields[1].index()],
+                    Type::Integer {
+                        signed: false,
+                        bits: 64
+                    }
+                );
+            }
+            let call_count = jir.functions.iter().flat_map(|function| &function.blocks).flat_map(|block| &block.instructions).filter(|instruction| matches!(instruction.kind, crate::InstructionKind::Call { function, .. } if function == import.id)).count();
+            assert_eq!(call_count, 6, "{builtin}");
+            let write_buffer = jir
+                .functions
+                .iter()
+                .find(|function| function.name == format!("write_buffer_{index}"))
+                .expect("write-buffer adaptation");
+            let instructions: Vec<_> = write_buffer
+                .blocks
+                .iter()
+                .flat_map(|block| &block.instructions)
+                .collect();
+            assert_eq!(instructions.iter().filter(|instruction| matches!(instruction.kind, crate::InstructionKind::Load { .. }) && instruction.result.is_some_and(|result| matches!(&jir.types[result.ty.index()], Type::Struct { fields } if fields.len() == 3))).count(), widths.iter().filter(|width| **width == 0).count(), "{builtin}: exactly one descriptor read per view, none per scalar");
+            for instruction in &instructions {
+                if let crate::InstructionKind::Store { pointer, .. } = instruction.kind {
+                    let pointer_ty = write_buffer
+                        .parameters
+                        .iter()
+                        .find(|parameter| parameter.value == pointer)
+                        .map(|parameter| parameter.ty)
+                        .or_else(|| {
+                            instructions
+                                .iter()
+                                .filter_map(|instruction| instruction.result)
+                                .find(|result| result.value == pointer)
+                                .map(|result| result.ty)
+                        })
+                        .expect("verified SSA store pointer");
+                    assert!(
+                        !matches!(&jir.types[pointer_ty.index()], Type::Pointer { pointee, .. } if matches!(&jir.types[pointee.index()], Type::Struct { fields } if fields.len() == 3)),
+                        "{builtin}: descriptor must remain untouched"
+                    );
+                    assert!(
+                        instructions.iter().any(|definition| definition
+                            .result
+                            .is_some_and(|result| result.value == pointer)
+                            && matches!(
+                                definition.kind,
+                                crate::InstructionKind::StackAlloc { .. }
+                            )),
+                        "{builtin}: ordinary Store must target a direct private stack slot"
+                    );
+                }
+            }
+            assert!(
+                instructions.iter().all(|instruction| !matches!(
+                    instruction.kind,
+                    crate::InstructionKind::ExtractValue { index: 2, .. }
+                )),
+                "{builtin}: capacity cannot enter a provider view"
+            );
+        }
+    }
+
+    #[test]
+    fn postgres_calls_survive_each_existing_optimizer() {
+        let source = "module test; fn run(input: read Slice<UInt8>, output: write Slice<UInt8>, meta: write Slice<UInt8>, handle: UInt64, timeout: UInt32, action: UInt8) -> Int32 { postgres_connect_start_exact(input, timeout, output); postgres_connect_start_exact(input, timeout, output); postgres_connect_poll(handle); postgres_connect_poll(handle); postgres_query_start_exact(handle, input, input, timeout); postgres_query_start_exact(handle, input, input, timeout); postgres_query_poll_exact(handle, output, meta); postgres_query_poll_exact(handle, output, meta); postgres_transaction_start(handle, action, timeout); postgres_transaction_start(handle, action, timeout); postgres_connection_close(handle); postgres_connection_close(handle); return 0 }";
+        let original = lower_crypto_random_exact_source(source);
+        let mut jir = original.clone();
+        let mut replay = original;
+        let passes: [fn(&mut crate::Module) -> crate::OptimizationStats; 8] = [
+            crate::fold_constants,
+            crate::inline_tiny_functions,
+            crate::promote_scalar_stack_slots,
+            crate::eliminate_proven_bounds_checks,
+            crate::eliminate_redundant_bounds_checks,
+            crate::eliminate_redundant_offsets,
+            crate::canonicalize_loops_and_licm,
+            crate::simplify_cfg_and_dce,
+        ];
+        let count_calls = |module: &crate::Module| {
+            module
+                .functions
+                .iter()
+                .flat_map(|function| &function.blocks)
+                .flat_map(|block| &block.instructions)
+                .filter(|instruction| {
+                    matches!(instruction.kind, crate::InstructionKind::Call { .. })
+                })
+                .count()
+        };
+        assert_eq!(count_calls(&jir), 12);
+        for (index, pass) in passes.into_iter().enumerate() {
+            pass(&mut jir);
+            pass(&mut replay);
+            assert!(
+                crate::verify(&jir).is_empty(),
+                "pass {index}: {:?}",
+                crate::verify(&jir)
+            );
+            assert_eq!(
+                count_calls(&jir),
+                12,
+                "pass {index}: every opaque PG call must survive an unused status"
+            );
+            assert_eq!(
+                jir.to_text(),
+                replay.to_text(),
+                "pass {index}: deterministic replay"
+            );
+        }
+    }
+
+    #[test]
+    fn postgres_import_results_and_output_argument_mismatches_are_rejected() {
+        for (builtin, arguments, output_indices) in [
+            (
+                "postgres_connect_start_exact",
+                "input, timeout, output",
+                &[2usize][..],
+            ),
+            ("postgres_connect_poll", "handle", &[][..]),
+            (
+                "postgres_query_start_exact",
+                "handle, input, input, timeout",
+                &[][..],
+            ),
+            (
+                "postgres_query_poll_exact",
+                "handle, output, meta",
+                &[1usize, 2][..],
+            ),
+            (
+                "postgres_transaction_start",
+                "handle, action, timeout",
+                &[][..],
+            ),
+            ("postgres_connection_close", "handle", &[][..]),
+        ] {
+            let original = lower_crypto_random_exact_source(&format!(
+                "module test; fn run(input: read Slice<UInt8>, output: write Slice<UInt8>, meta: write Slice<UInt8>, handle: UInt64, timeout: UInt32, action: UInt8) -> Int32 {{ return {builtin}({arguments}) }}"
+            ));
+            let mut result_mismatch = original.clone();
+            let import_index = result_mismatch
+                .functions
+                .iter()
+                .position(|function| function.name == builtin)
+                .expect("PG import");
+            let uint64 = crate::TypeId::new(
+                result_mismatch
+                    .types
+                    .iter()
+                    .position(|ty| {
+                        *ty == Type::Integer {
+                            signed: false,
+                            bits: 64,
+                        }
+                    })
+                    .expect("handle type"),
+            );
+            result_mismatch.functions[import_index].result = uint64;
+            assert!(
+                crate::verify(&result_mismatch).iter().any(|error| error
+                    .message
+                    .contains("call result differs from callee result type")),
+                "{builtin}"
+            );
+            for output_index in output_indices {
+                let mut argument_mismatch = original.clone();
+                let run = argument_mismatch
+                    .functions
+                    .iter_mut()
+                    .find(|function| function.name == "run")
+                    .expect("caller");
+                let handle_value = run
+                    .parameters
+                    .iter()
+                    .find(|parameter| parameter.ty == uint64)
+                    .expect("scalar handle")
+                    .value;
+                let mut replaced = false;
+                for instruction in run
+                    .blocks
+                    .iter_mut()
+                    .flat_map(|block| &mut block.instructions)
+                {
+                    if let crate::InstructionKind::Call {
+                        function,
+                        arguments,
+                    } = &mut instruction.kind
+                        && function.index() == import_index
+                    {
+                        arguments[*output_index] = handle_value;
+                        replaced = true;
+                    }
+                }
+                assert!(replaced, "{builtin}/{output_index}");
+                assert!(
+                    crate::verify(&argument_mismatch)
+                        .iter()
+                        .any(|error| error.message.contains("has type")
+                            && error.message.contains("is required")),
+                    "{builtin}/{output_index}"
+                );
+            }
+        }
+    }
+
+    type FilesystemImportCase = (&'static str, &'static str, &'static [u16], &'static [usize]);
+
+    fn filesystem_import_cases() -> [FilesystemImportCase; 11] {
+        [
+            (
+                "filesystem_root_open_exact",
+                "input, identity, output, diagnostic",
+                &[0, 0, 0, 0],
+                &[0, 1],
+            ),
+            (
+                "filesystem_upload_begin_exact",
+                "handle, input, length, output, diagnostic",
+                &[64, 0, 64, 0, 0],
+                &[1],
+            ),
+            (
+                "filesystem_upload_write_exact",
+                "handle, input, diagnostic",
+                &[64, 0, 0],
+                &[1],
+            ),
+            (
+                "filesystem_upload_seal",
+                "handle, length, diagnostic",
+                &[64, 64, 0],
+                &[],
+            ),
+            (
+                "filesystem_upload_publish_exact",
+                "handle, input, diagnostic",
+                &[64, 0, 0],
+                &[1],
+            ),
+            (
+                "filesystem_upload_abort",
+                "handle, diagnostic",
+                &[64, 0],
+                &[],
+            ),
+            (
+                "filesystem_upload_close",
+                "handle, diagnostic",
+                &[64, 0],
+                &[],
+            ),
+            ("filesystem_root_close", "handle, diagnostic", &[64, 0], &[]),
+            (
+                "filesystem_read_open_exact",
+                "handle, input, output, size_bytes, diagnostic",
+                &[64, 0, 0, 0, 0],
+                &[1],
+            ),
+            (
+                "filesystem_read_at_exact",
+                "handle, length, output, size_bytes, diagnostic",
+                &[64, 64, 0, 0, 0],
+                &[],
+            ),
+            ("filesystem_read_close", "handle, diagnostic", &[64, 0], &[]),
+        ]
+    }
+
+    #[test]
+    fn filesystem_calls_have_deterministic_canonical_imports_for_all_views() {
+        let calls = filesystem_import_cases();
+        let mut source = String::from("module test;");
+        for (index, (builtin, arguments, widths, reads)) in calls.iter().enumerate() {
+            for (kind, input, output) in [
+                ("slice", "read Slice<UInt8>", "write Slice<UInt8>"),
+                ("read_buffer", "read Buffer<UInt8>", "write Buffer<UInt8>"),
+                ("write_buffer", "write Buffer<UInt8>", "write Buffer<UInt8>"),
+                ("owning_buffer", "Buffer<UInt8>", "Buffer<UInt8>"),
+            ] {
+                source.push_str(&format!(" fn {kind}_{index}(input: {input}, identity: {input}, output: {output}, size_bytes: {output}, diagnostic: {output}, handle: UInt64, length: UInt64) -> Int32 {{ return {builtin}({arguments}) }}"));
+            }
+            let window_arguments = arguments
+                .replace("input", "buffer_slice(storage, 1usize, 2usize)")
+                .replace("output", "buffer_slice_write(destination, 1usize, 2usize)")
+                .replace("size_bytes", "buffer_slice_write(sizes, 1usize, 2usize)")
+                .replace(
+                    "diagnostic",
+                    "buffer_slice_write(diagnostics, 1usize, 2usize)",
+                )
+                .replace("identity", "buffer_slice(identities, 1usize, 2usize)");
+            source.push_str(&format!(" fn window_{index}(storage: read Buffer<UInt8>, identities: read Buffer<UInt8>, destination: write Buffer<UInt8>, sizes: write Buffer<UInt8>, diagnostics: write Buffer<UInt8>, handle: UInt64, length: UInt64) -> Int32 {{ return {builtin}({window_arguments}) }} fn array_{index}(handle: UInt64, length: UInt64) -> Int32 {{ var input: [UInt8; 0] = []; var output: [UInt8; 1] = [0u8]; var size_bytes: [UInt8; 1] = [0u8]; var identity: [UInt8; 0] = []; var diagnostic: [UInt8; 1] = [0u8]; return {builtin}({arguments}) }}"));
+            assert_eq!(
+                borrowed_runtime_argument_capability(builtin, widths.len()),
+                None
+            );
+            for (argument_index, width) in widths.iter().enumerate() {
+                let expected = if *width != 0 {
+                    None
+                } else if reads.contains(&argument_index) {
+                    Some(Capability::Read)
+                } else {
+                    Some(Capability::Write)
+                };
+                assert_eq!(
+                    borrowed_runtime_argument_capability(builtin, argument_index),
+                    expected,
+                    "{builtin}/{argument_index}"
+                );
+            }
+        }
+        let jir = lower_crypto_random_exact_source(&source);
+        assert_eq!(
+            jir.to_text(),
+            lower_crypto_random_exact_source(&source).to_text()
+        );
+        for (index, (builtin, _, widths, _)) in calls.iter().enumerate() {
+            let imports: Vec<_> = jir
+                .functions
+                .iter()
+                .filter(|function| function.name == *builtin)
+                .collect();
+            assert_eq!(
+                imports.len(),
+                1,
+                "{builtin}: storage cannot specialize an import"
+            );
+            let import = imports[0];
+            assert_eq!(import.linkage, crate::Linkage::Import);
+            assert_eq!(import.parameters.len(), widths.len());
+            assert_eq!(
+                jir.types[import.result.index()],
+                Type::Integer {
+                    signed: true,
+                    bits: 32
+                }
+            );
+            for (parameter, width) in import.parameters.iter().zip(*widths) {
+                if *width != 0 {
+                    assert_eq!(
+                        jir.types[parameter.ty.index()],
+                        Type::Integer {
+                            signed: false,
+                            bits: *width
+                        }
+                    );
+                    continue;
+                }
+                let Type::Struct { fields } = &jir.types[parameter.ty.index()] else {
+                    panic!("canonical FS byte view")
+                };
+                assert_eq!(fields.len(), 2);
+                let Type::Pointer {
+                    pointee,
+                    address_space,
+                } = &jir.types[fields[0].index()]
+                else {
+                    panic!("byte pointer")
+                };
+                assert_eq!(*address_space, crate::AddressSpace::Generic);
+                assert_eq!(
+                    jir.types[pointee.index()],
+                    Type::Integer {
+                        signed: false,
+                        bits: 8
+                    }
+                );
+                assert_eq!(
+                    jir.types[fields[1].index()],
+                    Type::Integer {
+                        signed: false,
+                        bits: 64
+                    }
+                );
+            }
+            let call_count = jir.functions.iter().flat_map(|function| &function.blocks).flat_map(|block| &block.instructions).filter(|instruction| matches!(instruction.kind, crate::InstructionKind::Call { function, .. } if function == import.id)).count();
+            assert_eq!(call_count, 6, "{builtin}");
+            let write_buffer = jir
+                .functions
+                .iter()
+                .find(|function| function.name == format!("write_buffer_{index}"))
+                .expect("write-buffer adaptation");
+            let instructions: Vec<_> = write_buffer
+                .blocks
+                .iter()
+                .flat_map(|block| &block.instructions)
+                .collect();
+            assert_eq!(instructions.iter().filter(|instruction| matches!(instruction.kind, crate::InstructionKind::Load { .. }) && instruction.result.is_some_and(|result| matches!(&jir.types[result.ty.index()], Type::Struct { fields } if fields.len() == 3))).count(), widths.iter().filter(|width| **width == 0).count(), "{builtin}: exactly one descriptor read per view, none per scalar");
+            for instruction in &instructions {
+                if let crate::InstructionKind::Store { pointer, .. } = instruction.kind {
+                    let pointer_ty = write_buffer
+                        .parameters
+                        .iter()
+                        .find(|parameter| parameter.value == pointer)
+                        .map(|parameter| parameter.ty)
+                        .or_else(|| {
+                            instructions
+                                .iter()
+                                .filter_map(|instruction| instruction.result)
+                                .find(|result| result.value == pointer)
+                                .map(|result| result.ty)
+                        })
+                        .expect("verified SSA store pointer");
+                    assert!(
+                        !matches!(&jir.types[pointer_ty.index()], Type::Pointer { pointee, .. } if matches!(&jir.types[pointee.index()], Type::Struct { fields } if fields.len() == 3)),
+                        "{builtin}: descriptor must remain untouched"
+                    );
+                    assert!(
+                        instructions.iter().any(|definition| definition
+                            .result
+                            .is_some_and(|result| result.value == pointer)
+                            && matches!(
+                                definition.kind,
+                                crate::InstructionKind::StackAlloc { .. }
+                            )),
+                        "{builtin}: ordinary Store must target a direct private stack slot"
+                    );
+                }
+            }
+            assert!(
+                instructions.iter().all(|instruction| !matches!(
+                    instruction.kind,
+                    crate::InstructionKind::ExtractValue { index: 2, .. }
+                )),
+                "{builtin}: capacity cannot enter a provider view"
+            );
+        }
+    }
+
+    #[test]
+    fn filesystem_calls_survive_each_existing_optimizer() {
+        let mut source = String::from(
+            "module test; fn run(input: read Slice<UInt8>, identity: read Slice<UInt8>, output: write Slice<UInt8>, size_bytes: write Slice<UInt8>, diagnostic: write Slice<UInt8>, handle: UInt64, length: UInt64) -> Int32 {",
+        );
+        for (builtin, arguments, _, _) in filesystem_import_cases() {
+            source.push_str(&format!(" {builtin}({arguments}); {builtin}({arguments});"));
+        }
+        source.push_str(" return 0 }");
+        let original = lower_crypto_random_exact_source(&source);
+        let mut jir = original.clone();
+        let mut replay = original;
+        let passes: [fn(&mut crate::Module) -> crate::OptimizationStats; 8] = [
+            crate::fold_constants,
+            crate::inline_tiny_functions,
+            crate::promote_scalar_stack_slots,
+            crate::eliminate_proven_bounds_checks,
+            crate::eliminate_redundant_bounds_checks,
+            crate::eliminate_redundant_offsets,
+            crate::canonicalize_loops_and_licm,
+            crate::simplify_cfg_and_dce,
+        ];
+        let count_calls = |module: &crate::Module| {
+            module
+                .functions
+                .iter()
+                .flat_map(|function| &function.blocks)
+                .flat_map(|block| &block.instructions)
+                .filter(|instruction| {
+                    matches!(instruction.kind, crate::InstructionKind::Call { .. })
+                })
+                .count()
+        };
+        assert_eq!(count_calls(&jir), 22);
+        for (index, pass) in passes.into_iter().enumerate() {
+            pass(&mut jir);
+            pass(&mut replay);
+            assert!(
+                crate::verify(&jir).is_empty(),
+                "pass {index}: {:?}",
+                crate::verify(&jir)
+            );
+            assert_eq!(
+                count_calls(&jir),
+                22,
+                "pass {index}: every opaque FS call must survive an unused status"
+            );
+            assert_eq!(
+                jir.to_text(),
+                replay.to_text(),
+                "pass {index}: deterministic replay"
+            );
+        }
+    }
+
+    #[test]
+    fn filesystem_import_results_and_all_view_mismatches_are_rejected() {
+        for (builtin, arguments, widths, _) in filesystem_import_cases() {
+            let original = lower_crypto_random_exact_source(&format!(
+                "module test; fn run(input: read Slice<UInt8>, identity: read Slice<UInt8>, output: write Slice<UInt8>, size_bytes: write Slice<UInt8>, diagnostic: write Slice<UInt8>, handle: UInt64, length: UInt64) -> Int32 {{ return {builtin}({arguments}) }}"
+            ));
+            let mut result_mismatch = original.clone();
+            let import_index = result_mismatch
+                .functions
+                .iter()
+                .position(|function| function.name == builtin)
+                .expect("FS import");
+            let uint64 = crate::TypeId::new(
+                result_mismatch
+                    .types
+                    .iter()
+                    .position(|ty| {
+                        *ty == Type::Integer {
+                            signed: false,
+                            bits: 64,
+                        }
+                    })
+                    .expect("handle type"),
+            );
+            result_mismatch.functions[import_index].result = uint64;
+            assert!(
+                crate::verify(&result_mismatch).iter().any(|error| error
+                    .message
+                    .contains("call result differs from callee result type")),
+                "{builtin}"
+            );
+            for (view_index, width) in widths.iter().enumerate() {
+                if *width != 0 {
+                    continue;
+                }
+                let mut argument_mismatch = original.clone();
+                let run = argument_mismatch
+                    .functions
+                    .iter_mut()
+                    .find(|function| function.name == "run")
+                    .expect("caller");
+                let handle_value = run
+                    .parameters
+                    .iter()
+                    .find(|parameter| parameter.ty == uint64)
+                    .expect("scalar handle")
+                    .value;
+                let mut replaced = false;
+                for instruction in run
+                    .blocks
+                    .iter_mut()
+                    .flat_map(|block| &mut block.instructions)
+                {
+                    if let crate::InstructionKind::Call {
+                        function,
+                        arguments,
+                    } = &mut instruction.kind
+                        && function.index() == import_index
+                    {
+                        arguments[view_index] = handle_value;
+                        replaced = true;
+                    }
+                }
+                assert!(replaced, "{builtin}/{view_index}");
+                assert!(
+                    crate::verify(&argument_mismatch)
+                        .iter()
+                        .any(|error| error.message.contains("has type")
+                            && error.message.contains("is required")),
+                    "{builtin}/{view_index}"
+                );
+            }
+        }
     }
 
     #[test]

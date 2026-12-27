@@ -3,7 +3,7 @@
 // instance/device/queue/fence ownership is explicit and public C ABI pointer
 // contracts are documented with `# Safety`.
 
-//! Minimal explicit Vulkan host runtime for JAD-1305.
+//! Minimal explicit Vulkan host runtime.
 //!
 //! This crate owns the loader/instance/device/queue/descriptor/command-pool/
 //! fence lifecycle and submits descriptor-bound JIR storage `u32`/`f32`

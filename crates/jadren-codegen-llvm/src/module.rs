@@ -3263,7 +3263,31 @@ fn lower_extract_element<'ctx>(
             ));
         }
     };
-    let storage = builder
+    // This scratch pointer never escapes: the current aggregate is stored and
+    // immediately indexed/loaded below. Reserve one slot per JIR instruction
+    // in the entry block so repeated extraction cannot grow the debug stack.
+    // Keep user StackAlloc, the store/load location and bounds checks unchanged.
+    let entry = builder
+        .get_insert_block()
+        .and_then(|block| block.get_parent())
+        .and_then(|function| function.get_first_basic_block())
+        .ok_or(CodegenError::ValueKind(
+            "array extraction has no function entry",
+        ))?;
+    let scratch_builder = array_type.get_context().create_builder();
+    let mut insertion = entry.get_first_instruction();
+    while let Some(instruction) = insertion {
+        if instruction.get_opcode() != inkwell::values::InstructionOpcode::Phi {
+            break;
+        }
+        insertion = instruction.get_next_instruction();
+    }
+    if let Some(instruction) = insertion {
+        scratch_builder.position_before(&instruction);
+    } else {
+        scratch_builder.position_at_end(entry);
+    }
+    let storage = scratch_builder
         .build_alloca(array_type, &format!("{name}.storage"))
         .map_err(builder_error)?;
     let array_alignment = types.target_data().get_abi_alignment(&array_type);
@@ -3313,7 +3337,7 @@ fn build_verified_gep<'ctx>(
     // SAFETY: the mandatory JIR verifier proves that `base` is a pointer and every index is
     // integer. The caller derives `pointee` from that pointer's canonical JIR pointee and adds
     // the leading zero required by aggregate arrays. This satisfies LLVMBuildGEP2's type/index
-    // shape contract; a runtime bounds proof is emitted separately by JAD-606D.
+    // shape contract. The runtime bounds proof is emitted separately.
     unsafe { builder.build_gep(pointee, base, indices, name) }.map_err(builder_error)
 }
 
@@ -5953,6 +5977,154 @@ mod tests {
         assert!(text.contains("alloca [4 x i32]"), "{text}");
         assert!(
             text.contains("getelementptr [4 x i32], ptr %v2.storage, i32 0, i64 %index"),
+            "{text}"
+        );
+        assert!(llvm.verify().is_ok());
+    }
+
+    #[test]
+    fn allocates_dynamic_array_extract_scratch_once_in_entry() {
+        let jir = Module {
+            types: vec![
+                Type::Integer {
+                    signed: true,
+                    bits: 32,
+                },
+                Type::Integer {
+                    signed: false,
+                    bits: 64,
+                },
+                Type::Bool,
+                Type::Array {
+                    element: TypeId::new(0),
+                    length: 4,
+                },
+            ],
+            functions: vec![Function {
+                id: FunctionId::new(0),
+                name: "extract_in_loop".to_owned(),
+                linkage: Linkage::Internal,
+                parameters: vec![
+                    Parameter {
+                        value: ValueId::new(0),
+                        ty: TypeId::new(3),
+                        name: Some("values".to_owned()),
+                    },
+                    Parameter {
+                        value: ValueId::new(1),
+                        ty: TypeId::new(1),
+                        name: Some("index".to_owned()),
+                    },
+                    Parameter {
+                        value: ValueId::new(2),
+                        ty: TypeId::new(2),
+                        name: Some("again".to_owned()),
+                    },
+                ],
+                result: TypeId::new(0),
+                blocks: vec![
+                    Block {
+                        id: BlockId::new(0),
+                        parameters: Vec::new(),
+                        span: None,
+                        instructions: vec![value_instruction(
+                            3,
+                            1,
+                            InstructionKind::Constant(Constant::Integer { value: 4 }),
+                        )],
+                        terminator: Terminator::Jump {
+                            target: BlockId::new(1),
+                            arguments: vec![],
+                        },
+                    },
+                    Block {
+                        id: BlockId::new(1),
+                        parameters: Vec::new(),
+                        span: None,
+                        instructions: vec![
+                            Instruction {
+                                result: None,
+                                kind: InstructionKind::BoundsCheck {
+                                    index: ValueId::new(1),
+                                    length: ValueId::new(3),
+                                },
+                                span: None,
+                            },
+                            value_instruction(
+                                4,
+                                0,
+                                InstructionKind::ExtractElement {
+                                    aggregate: ValueId::new(0),
+                                    index: ValueId::new(1),
+                                },
+                            ),
+                            value_instruction(
+                                5,
+                                0,
+                                InstructionKind::ExtractElement {
+                                    aggregate: ValueId::new(0),
+                                    index: ValueId::new(1),
+                                },
+                            ),
+                        ],
+                        terminator: Terminator::Branch {
+                            condition: ValueId::new(2),
+                            then_target: BlockId::new(1),
+                            then_arguments: vec![],
+                            else_target: BlockId::new(2),
+                            else_arguments: vec![],
+                        },
+                    },
+                    Block {
+                        id: BlockId::new(2),
+                        parameters: Vec::new(),
+                        span: None,
+                        instructions: vec![],
+                        terminator: Terminator::Return {
+                            value: Some(ValueId::new(5)),
+                        },
+                    },
+                ],
+                span: None,
+            }],
+        };
+        let context = Context::create();
+        let llvm = lower_module(
+            &context,
+            &jir,
+            "extract_in_loop",
+            &TypeLoweringConfig::default(),
+        )
+        .expect("verified loop extraction module");
+        let function = llvm
+            .get_function("jadren.f0.extract_in_loop")
+            .expect("loop function");
+        let entry = function.get_first_basic_block().expect("entry block");
+        let mut entry_allocas = 0;
+        let mut all_allocas = 0;
+        for block in function.get_basic_blocks() {
+            for instruction in block.get_instructions() {
+                if instruction.get_opcode() == inkwell::values::InstructionOpcode::Alloca {
+                    all_allocas += 1;
+                    if block == entry {
+                        entry_allocas += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(all_allocas, 2, "each extraction owns its private scratch");
+        assert_eq!(entry_allocas, 2, "loop iterations must not grow the stack");
+        let text = llvm.print_to_string().to_string();
+        assert!(
+            text.contains("store [4 x i32] %values, ptr %v4.storage"),
+            "{text}"
+        );
+        assert!(
+            text.contains("store [4 x i32] %values, ptr %v5.storage"),
+            "{text}"
+        );
+        assert!(
+            text.contains("call void @jadren_rt_bounds_panic_u64"),
             "{text}"
         );
         assert!(llvm.verify().is_ok());

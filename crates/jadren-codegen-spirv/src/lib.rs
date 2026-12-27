@@ -1,6 +1,6 @@
 //! Minimal deterministic SPIR-V compute emitter for the Jadren GPU subset.
 //!
-//! JAD-1303 provides a validated body-less compute baseline. JAD-1305 adds
+//! The emitter supports a validated body-less compute baseline and
 //! deliberately narrow `ptr<storage, u32>` storage arithmetic lowering paths;
 //! unsupported JIR bodies are rejected rather than silently approximated.
 
@@ -1430,7 +1430,7 @@ pub fn emit_compute(
 
 /// Emits a deterministic descriptor-bound storage-buffer no-op kernel.
 ///
-/// This is a runtime integration fixture for JAD-1305: the resource is part
+/// This is a runtime integration fixture. The resource is part
 /// of the SPIR-V interface and can be bound by Vulkan, but the function body
 /// intentionally does not read or write it. Real JIR body/resource lowering
 /// remains a separate gate.
@@ -1523,7 +1523,7 @@ pub fn emit_storage_noop(entry_name: &str, options: SpirvOptions) -> Result<Vec<
 
 /// Emits a descriptor-bound storage-buffer kernel that writes one `u32`.
 ///
-/// This is the first executable data path for JAD-1305. It is deliberately a
+/// This is the first executable storage data path. It is deliberately a
 /// fixed, deterministic fixture (`buffer[0] = value`); general JIR resource
 /// and body lowering remains a separate compiler gate.
 pub fn emit_storage_write(
